@@ -1,6 +1,8 @@
 <template>
   <div class="my-resume-app">
     <router-view></router-view>
+    <!-- 跨路由的全屏过渡遮罩：首页点击行星时亮起，新页面挂载后淡出 -->
+    <TransitionOverlay />
   </div>
 </template>
 

@@ -5,7 +5,7 @@ const routeTitleMap = {
   '/': '个人简介',
   '/3D': '3D智慧园区',
   '/bigScreen': '数据大屏',
-  '/home': '个人简介',
+  '/home': '首页',
 };
 
 const filterMenus = (routes) => {
