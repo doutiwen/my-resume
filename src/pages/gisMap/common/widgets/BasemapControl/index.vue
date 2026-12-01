@@ -1,744 +1,387 @@
 <template>
   <div
-    :class="['arcgis-basemap-container']"
-    ref="ArcgisBasemapRef"
-    id="ArcgisBasemapWrap"
+    class="basemap-control"
     :style="style"
-    @mouseenter="collapse = false"
-    @mouseleave="collapse = true"
+    @mouseenter="expanded = true"
+    @mouseleave="expanded = false"
   >
-    <div
-      :class="['base-map-wrap', collapse && 'is-collapse1']"
-      v-if="baseMapConfig?.length > 0 && !collapse"
-    >
-      <div
-        :class="['base-map-item', activeType === item.id && 'is-active']"
-        v-for="(item, i) in baseMapConfig"
-        :key="i"
-        @click.stop="
-          () => {
-            onBaseMapChange(item, layerNoteStatus[item.id]);
-          }
-        "
-      >
-        <img :src="item.thumbnail" alt="" />
-        <span class="road-network" v-if="item.children && item?.children?.some((d) => d.isNote)">
-          <el-checkbox
-            style="height: 14px"
-            :checked="isEmpty(layerNoteStatus) ? true : (layerNoteStatus[item.id] ?? true)"
-            size="small"
-            @change="
-              (e) => {
-                onCheckedHandle(e, item);
-              }
-            "
-          />
-          <span class="road-network-text">显示注记</span>
-        </span>
-        <div
-          class="arrow"
-          v-if="
-            item?.children?.length > 0 &&
-            item?.children?.filter((d) => !d.isNote).length > 1 &&
-            item?.children?.some((d) => !d.isNote)
-          "
-        ></div>
-        <div
-          class="base-map-child"
-          v-if="
-            item?.children?.length > 0 &&
-            item?.children?.filter((d) => !d.isNote).length > 1 &&
-            item?.children?.some((d) => !d.isNote)
-          "
-          :style="getMapChildStyle(item?.children?.filter((d) => !d.isNote).length, i)"
-        >
-          <div class="base-map-child-content">
-            <div
-              :class="['base-map-child-item', activeChild === child.id && 'is-active']"
-              v-for="(child, j) in item?.children?.filter((d) => !d.isNote)"
-              @click.stop="
-                () => {
-                  onMapChildItemClickHandle(child, item.id);
-                }
-              "
-              :key="child.id"
-            >
-              <span class="check"></span>
-              <span class="child-name" :title="`${child.label}${item.label}`">
-                {{ child.label }}{{ item.label }}
-              </span>
-            </div>
-          </div>
-        </div>
-        <span class="map-type-name">{{ item.label }}</span>
-      </div>
+    <!-- 收起态：当前底图 + 堆叠阴影 -->
+    <div class="stack">
+      <span
+        v-for="index in shadowCount"
+        :key="index"
+        class="stack-shadow"
+        :style="shadowStyle(index)"
+      ></span>
+
+      <button type="button" class="current" :title="currentItem?.label || '底图'" @click="toggle">
+        <img v-if="currentItem?.thumbnail" :src="currentItem.thumbnail" alt="" />
+        <span v-else class="swatch" :style="{ background: currentItem?.color || '#e2e8f0' }"></span>
+        <span class="name">{{ currentItem?.label || '底图' }}</span>
+      </button>
     </div>
-    <div class="select-wrap" v-if="baseMapConfig?.length && !!selectItem">
-      <div class="select-item">
-        <img :src="selectItem.thumbnail" alt="" />
-        <span class="road-network">
-          <el-checkbox
-            style="height: 14px"
-            v-if="baseStatus"
-            :checked="true"
-            size="small"
-            @change="
-              (e) => {
-                showBaseMpaChange(e);
-              }
-            "
-          />
-          <el-checkbox
-            style="height: 14px"
-            v-if="!baseStatus"
-            :checked="false"
-            size="small"
-            @change="
-              (e) => {
-                showBaseMpaChange(e);
-              }
-            "
-          />
-          <span class="road-network-text">显示底图</span>
-        </span>
-        <span class="map-type-name">{{ selectItem.label }}</span>
+
+    <!-- 展开态：候选底图 + 子底图 + 开关 -->
+    <div v-if="expanded" class="panel">
+      <button
+        v-for="item in items"
+        :key="item.id"
+        type="button"
+        :class="['option', item.id === currentId && 'is-active']"
+        @click.stop="selectBaseMap(item)"
+      >
+        <img v-if="item.thumbnail" :src="item.thumbnail" alt="" />
+        <span v-else class="swatch" :style="{ background: item.color || '#e2e8f0' }"></span>
+        <span class="name">{{ item.label }}</span>
+      </button>
+
+      <!-- 同一个底图的多个子项（精度、年份等） -->
+      <div v-if="childOptions.length > 1" class="sub-list">
+        <button
+          v-for="child in childOptions"
+          :key="child.id"
+          type="button"
+          :class="['sub-option', child.id === currentChildId && 'is-active']"
+          @click.stop="selectChild(child)"
+        >
+          {{ child.label }}
+        </button>
       </div>
-      <div
-        class="base-map-shadow"
-        v-if="baseMapConfig.length > 0 && collapse"
-        v-for="(item, i) in new Array(baseMapConfig.length - 1).fill('')"
-        :key="i"
-        :style="{
-          left: `${0 - (i + 1) * 3}px`,
-          height: `${64 - (i + 1) * 2}px`,
-          opacity: 0.48 - i * 0.18,
-        }"
-      ></div>
+
+      <div class="switches">
+        <label v-if="hasNote" class="switch">
+          <input type="checkbox" :checked="noteVisible" @change="onNoteVisibleChange" />
+          <span>显示注记</span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" :checked="baseVisible" @change="onBaseVisibleChange" />
+          <span>显示底图</span>
+        </label>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-  import { ref, toRefs, watch } from 'vue';
-  import { isEmpty } from 'lodash-es';
-  import { Basemap } from '../../modules';
+  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { LayerGroupType, resolveLegacyType } from '../../kernel/index.js';
 
-  defineOptions({
-    name: 'com-basemap-control', // 此时这个组件的名称就是 xxx
-  });
+  defineOptions({ name: 'com-basemap-control' });
 
   const props = defineProps({
+    /** 渲染内核实例 */
+    kernel: { type: Object, default: null },
+    /**
+     * 底图配置树：
+     * [{ id, label, type?, url?, thumbnail?, color?, children: [{ id, label, type, url, isNote? }] }]
+     */
     data: { type: Array, default: () => [] },
-    mapInstance: { type: Object, default: () => ({}) },
-    activeBaseMap: { type: [String, Number], default: '' },
-    baseMapVisible: { type: Boolean, default: true },
-    initActiveChild: { type: [String, Number], default: '' },
-    noteStatus: { type: Object, default: () => ({}) },
+    /** 初始选中的底图 id */
+    activeId: { type: [String, Number], default: null },
+    /** 初始选中的子底图 id */
+    initChildId: { type: [String, Number], default: null },
+    /** 底图是否可见 */
+    baseVisible: { type: Boolean, default: true },
     style: { type: Object, default: () => ({}) },
   });
-  const emits = defineEmits(['onChangeData']);
 
-  const { data, mapInstance, activeBaseMap, baseMapVisible, initActiveChild, noteStatus, style } =
-    toRefs(props);
+  const emits = defineEmits(['change', 'childChange', 'noteChange', 'visibleChange']);
 
-  const ArcgisBasemapRef = ref();
-  const baseMapConfig = ref(data.value);
-  const currentMapMode = ref(mapInstance.value?.MapView?.type === '2d' ? '2D' : '3D');
-  const collapse = ref(true);
-  const activeType = ref(activeBaseMap.value);
-  const selectItem = ref();
-  const baseStatus = ref(!baseMapVisible.value);
-  const activeChild = ref(initActiveChild.value);
-  const layerNoteStatus = ref(noteStatus.value ?? {});
-  /**
-   * @Title: 获取底图 Layer
-   */
-  const getBaseLayersHandle = (baseLayer, showNote) => {
-    const baseMapLayers = [];
-    const { id, type, url, children } = baseLayer;
-    // 底图
-    if (type && url) {
-      baseMapLayers.push({ id, type, url, groupType: 'BaseLayer' });
-    }
-    if ((!children || !children.length) && baseLayer?.fid && baseLayer?.fid !== '0') {
-      const parentLayer = baseMapConfig.value.find((d) => d?.id === baseLayer?.fid);
-      if (parentLayer?.children?.length > 0) {
-        const noteLayers = parentLayer?.children.filter((d) => d.isNote);
-        if (noteLayers?.length) {
-          noteLayers.forEach((d) => {
-            baseMapLayers.push({ id: d.id, type: d.type, url: d.url, groupType: 'TopLayer' });
-          });
-        }
-      }
-    }
-    // 注记层
-    if (children && children.length) {
-      const noteLayers = children.filter((d) => d.isNote);
-      if (noteLayers?.length) {
-        noteLayers.forEach((d) => {
-          baseMapLayers.push({ id: d.id, type: d.type, url: d.url, groupType: 'TopLayer' });
-        });
-      }
-    }
-    return new Promise((resolve) => {
-      return Promise.all(
-        baseMapLayers.map(async (layer) => {
-          const layerItem = await mapInstance?.value?.loadMapLayer({
-            type: layer.type,
-            url: layer.url,
-          });
-          layerItem.set({ groupType: layer.groupType, dataId: layer.id, visible: baseStatus });
-          if (layer.groupType === 'TopLayer' && !showNote) layerItem.visible = false;
-          return layerItem;
-        })
-      ).then((layers) => {
-        resolve(layers);
-      });
-    });
-  };
+  const expanded = ref(false);
+  const currentId = ref(props.activeId ?? props.data?.[0]?.id ?? null);
+  const currentChildId = ref(props.initChildId ?? null);
+  const baseVisible = ref(props.baseVisible);
+  const noteVisible = ref(true);
 
-  const showBaseMpaChange = (isChecked, data) => {
-    try {
-      baseStatus.value = isChecked;
-      const currentData = data || selectItem.value;
-      const baseLayers = mapInstance.value.Map.allLayers.filter((d) => d.groupType === 'BaseLayer');
-      const currentTopLayers = mapInstance?.value?.Map?.allLayers?.filter(
-        (d) => d.groupType === 'TopLayer' && !d?.isRegionQueryLayer
-      );
-      if (isChecked) {
-        baseLayers &&
-          baseLayers?.items?.length &&
-          baseLayers.map((m) => {
-            m.visible = true;
-          });
-        currentTopLayers &&
-          currentTopLayers?.items?.length &&
-          currentTopLayers.map((t) => {
-            t.visible =
-              isEmpty(layerNoteStatus.value) || !currentData
-                ? true
-                : (layerNoteStatus?.value?.[currentData?.id] ?? true);
-          });
-      } else {
-        baseLayers &&
-          baseLayers?.items?.length &&
-          baseLayers.map((m) => {
-            m.visible = false;
-          });
-        currentTopLayers &&
-          currentTopLayers?.items?.length &&
-          currentTopLayers.map((t) => {
-            t.visible = false;
-          });
-      }
-    } catch (error) {
-      console.log(error);
-    }
-  };
+  /** 已挂到内核上的图层 id；非响应式，避免无意义的重渲染 */
+  let loadedLayerIds = [];
 
-  /**
-   * @Title: 文件夹下子图层点击切换
-   */
-  const onMapChildItemClickHandle = (layer, parentId) => {
-    (async () => {
-      // 移除之前的顶层 ( TopLayer )
-      if (activeType.value !== parentId) {
-        const currentTopLayers = mapInstance.value.Map.allLayers.filter(
-          (d) => d.groupType === 'TopLayer' && !d?.isRegionQueryLayer
-        );
-        mapInstance.value.Map.removeMany(currentTopLayers);
-      }
-      const isChecked = isEmpty(layerNoteStatus?.value)
-        ? true
-        : (layerNoteStatus?.value?.[parentId] ?? true);
-      const baseMapLayers = await getBaseLayersHandle(layer, isChecked);
-      const baseLayers = baseMapLayers.filter((d) => d.groupType === 'BaseLayer');
-      const topLayers = baseMapLayers.filter((d) => d.groupType === 'TopLayer');
-      if (currentMapMode.value === '3D') {
-        const baseMapQQYXLayer = mapInstance.value.Map.basemap?.baseLayers?.items?.filter(
-          (f) => f?.isQQYXLayer
-        );
-        mapInstance.value.Map.basemap = new Basemap({
-          id: 'basemap',
-          baseLayers: [...baseMapQQYXLayer, ...baseLayers],
-        });
-      } else {
-        mapInstance.value.Map.basemap = new Basemap({
-          id: 'basemap',
-          baseLayers,
-        });
-      }
-      if (topLayers && topLayers.length && activeType.value !== parentId) {
-        mapInstance.value.Map.addMany(topLayers);
-      }
-      activeType.value = parentId;
-      activeChild.value = layer.id;
-      selectItem.value = baseMapConfig.value.find((d) => d.id === parentId);
-      setTimeout(() => {
-        showBaseMpaChange(!baseStatus.value ? true : baseStatus.value);
-      }, 10);
-    })();
-  };
-  /**
-   * @title: 显示路网
-   * @param {any} e
-   * @param {any} layer
-   */
-  const onCheckedHandle = async (isChecked, layer) => {
-    layerNoteStatus.value = { [layer.id]: isChecked };
-    // if (onNoteChange) onNoteChange({ [layer.id]: isChecked })
-    if (activeType.value !== layer.id) {
-      onBaseMapChange(layer, isChecked);
-    } else {
-      const noteLayerIds = layer.children.filter((d) => d.isNote).map((v) => v.id);
-      activeType.value = layer?.id;
-      if (noteLayerIds.length) {
-        noteLayerIds.forEach((item) => {
-          mapInstance.value.Map.allLayers.find((d) => d.dataId === item).visible = isChecked
-            ? baseStatus.value
-            : isChecked;
-        });
-      }
-    }
-  };
+  const items = computed(() => props.data ?? []);
 
-  /**
-   * @title: 底图切换
-   */
-  const onBaseMapChange = (layer, showNote, isGroup) => {
-    if (layer?.fid === '0' || (!layer?.fid && layer?.children?.length)) {
-      selectItem.value = layer;
-    }
-    (async () => {
-      if (layer.id === 'threeMap') {
-        // if (onActiveChange) onActiveChange('')
-        // if (onChangeMode) {
-        //   onChangeMode()
-        // } else {
+  const currentItem = computed(
+    () => items.value.find((item) => item.id === currentId.value) ?? null
+  );
 
-        // }
-        mapInstance.value?.BaseMapIns?.updateMode();
-      } else {
-        // if (onActiveChange) onActiveChange(layer.id)
-        const noteStatus = typeof showNote === 'undefined' ? true : showNote;
-        // 移除之前的顶层 ( TopLayer )
-        if (activeType.value !== layer.id) {
-          const currentTopLayers = mapInstance.value.Map.allLayers.filter(
-            (d) => d.groupType === 'TopLayer' && !d?.isRegionQueryLayer
-          );
-          mapInstance.value.Map.removeMany(currentTopLayers);
-        }
-        // 非文件夹
-        if (layer.type && layer.url) {
-          if (activeType.value === layer.id) return;
-          activeType.value = layer.id;
-          if (!isGroup) activeChild.value = undefined;
-          const baseMapLayers = await getBaseLayersHandle(layer, noteStatus);
-          const baseLayers = baseMapLayers.filter((d) => d.groupType === 'BaseLayer');
-          const topLayers = baseMapLayers.filter((d) => d.groupType === 'TopLayer');
-          if (currentMapMode.value === '3D') {
-            const baseMapQQYXLayer = mapInstance.value.Map.basemap?.baseLayers?.items?.filter(
-              (f) => f?.isQQYXLayer
-            );
-            mapInstance.value.Map.basemap = new Basemap({
-              id: 'basemap',
-              baseLayers: [...baseMapQQYXLayer, ...baseLayers],
-            });
-          } else {
-            mapInstance.value.Map.basemap = new Basemap({
-              id: 'basemap',
-              baseLayers,
-            });
-          }
+  /** 子底图：children 里排除注记层 */
+  const childOptions = computed(() =>
+    (currentItem.value?.children ?? []).filter((child) => !child.isNote)
+  );
 
-          if (topLayers && topLayers.length) {
-            mapInstance.value.Map.addMany(topLayers);
-          }
-          setTimeout(() => {
-            showBaseMpaChange(!baseStatus.value ? true : baseStatus.value, layer);
-          }, 10);
-        } else {
-          if (activeType.value === layer.id) return;
-          const { children } = layer;
-          if (children && children.length) {
-            const activeItem = children.filter((d) => !d.isNote)[0];
-            activeChild.value = activeItem.id;
-            onBaseMapChange(
-              {
-                ...activeItem,
-                id: layer.id,
-                children: children.filter((d) => d.isNote),
-              },
-              noteStatus,
-              true
-            );
-          }
-        }
-      }
-    })();
-  };
+  const hasNote = computed(() =>
+    (currentItem.value?.children ?? []).some((child) => child.isNote)
+  );
 
-  const onChangeBaseMapConfigData = (data, type) => {
-    mapInstance.value.BaseMapIns?.onChangeData(data, type);
-  };
+  const shadowCount = computed(() => Math.max(0, Math.min(items.value.length - 1, 2)));
 
-  /**
-   * @Title: 获取子图层容器 Style 样式
-   */
-  const getMapChildStyle = (count, index) => {
-    const rowCount = Math.ceil(count / 3);
-    const height = rowCount * 24 + (rowCount - 1) * 12 + 24;
-    const width = count < 3 ? count * 100 + 28 + (count - 1) * 12 : 352;
-    let rightOffset = 'unset';
-    let leftOffset = -10;
-    if (index === baseMapConfig?.value?.length - 2) {
-      rightOffset = -142;
-      leftOffset = 'unset';
-    }
-    if (index === baseMapConfig?.value?.length - 1) {
-      rightOffset = -66;
-      leftOffset = 'unset';
-    }
+  /** 堆叠阴影的偏移与透明度 */
+  function shadowStyle(index) {
     return {
-      top: `${-(Math.ceil(count / 3) * 24 + 12 * (Math.ceil(count / 3) + 1) + 24)}px`,
-      // height: height > 139? 139 : height + 26,
-      height: `${height + 26}px`,
-      width: `${width}px`,
-      left: leftOffset === 'unset' ? 'unset' : `${leftOffset}px`,
-      right: rightOffset === 'unset' ? 'unset' : `${rightOffset}px`,
+      left: `${-index * 3}px`,
+      height: `${64 - index * 2}px`,
+      opacity: 0.42 - (index - 1) * 0.18,
     };
-  };
-  // 监听数据变化
-  watch(
-    () => baseMapConfig?.value,
-    (newValue) => {
-      if (newValue?.length && !activeBaseMap?.value) {
-        const currentActiveData = newValue.find((d) => d.isDefault) || newValue[0];
-        const { id, type, url, children } = currentActiveData;
-        activeType.value = id;
-        selectItem.value = currentActiveData;
-        if (!type && !url && children?.length && children.some((d) => !d.isNote)) {
-          let childActiveData;
-          const currentActiveCd = activeChild.value;
-          if (currentActiveCd) {
-            childActiveData = children?.filter((c) => c?.id === currentActiveCd)?.[0];
-          }
-          activeChild.value =
-            currentActiveCd && childActiveData?.length > 0
-              ? currentActiveCd
-              : children.find((d) => !d.isNote)?.id;
-        }
-      } else if (newValue?.length && activeBaseMap?.value) {
-        activeType.value = activeBaseMap.value;
-        const currentActiveData = newValue.find((d) => d.id === activeBaseMap.value);
-        selectItem.value = currentActiveData;
-        if (currentActiveData) {
-          const { type, url, children } = currentActiveData;
-          if (!type && !url && children?.length && children.some((d) => !d.isNote)) {
-            let childActiveData;
-            const currentActiveCd = activeChild.value;
-            if (currentActiveCd) {
-              childActiveData = children?.filter((c) => c?.id === currentActiveCd)?.[0];
-            }
-            // 文件夹 , 取第一个服务图层为默认值
-            activeChild.value =
-              currentActiveCd && childActiveData?.length > 0
-                ? currentActiveCd
-                : children.find((d) => !d.isNote)?.id;
-          }
-        }
-      }
-    },
-    { immediate: true }
-  );
+  }
 
-  // 监听数据变化
-  watch(
-    () => activeChild?.value,
-    (newValue) => {
-      onChangeBaseMapConfigData(newValue, 'activeChild');
-      emits('onChangeData', newValue, 'activeChild');
-    }
-  );
+  /** 旧图层类型 → 新契约的图层描述 */
+  function toLayerSpec(entry) {
+    const legacy = resolveLegacyType(entry.type);
+    if (!legacy || legacy.kind === 'unsupported') return null;
 
-  // 监听数据变化
-  watch(
-    () => layerNoteStatus?.value,
-    (newValue) => {
-      onChangeBaseMapConfigData(newValue, 'noteStatus');
-      emits('onChangeData', newValue, 'noteStatus');
-    }
-  );
-  // 监听数据变化
-  watch(
-    () => baseStatus?.value,
-    (newValue) => {
-      onChangeBaseMapConfigData(newValue, 'baseMapVisible');
-      emits('onChangeData', newValue, 'baseMapVisible');
-    }
-  );
+    return {
+      kind: legacy.kind,
+      sourceType: legacy.sourceType,
+      url: entry.url,
+      // 演示用的 data URL 不能带 crossOrigin
+      crossOrigin: null,
+    };
+  }
 
-  // 监听数据变化
-  watch(
-    () => activeType?.value,
-    (newValue) => {
-      onChangeBaseMapConfigData(newValue, 'activeBaseMap');
-      emits('onChangeData', newValue, 'activeBaseMap');
-    },
-    { immediate: true }
-  );
+  function removeLoaded() {
+    for (const id of loadedLayerIds) props.kernel?.removeLayer(id);
+    loadedLayerIds = [];
+  }
+
+  /** 按当前选择重建底图与注记图层 */
+  function applyBaseMap() {
+    const kernel = props.kernel;
+    if (!kernel) return;
+
+    removeLoaded();
+
+    const item = currentItem.value;
+    if (!item) return;
+
+    const targets = [];
+
+    // 基础图层：自身带 url 就用自身，否则取选中的子底图
+    if (item.type && item.url) {
+      targets.push({ entry: item, groupType: LayerGroupType.BASE });
+    } else {
+      const target =
+        childOptions.value.find((child) => child.id === currentChildId.value) ??
+        childOptions.value[0];
+      if (target?.url) targets.push({ entry: target, groupType: LayerGroupType.BASE });
+    }
+
+    // 注记图层：所有 isNote 的 children
+    for (const note of item.children ?? []) {
+      if (note.isNote && note.url) targets.push({ entry: note, groupType: LayerGroupType.TOP });
+    }
+
+    for (const { entry, groupType } of targets) {
+      const spec = toLayerSpec(entry);
+      if (!spec) continue;
+
+      const isBase = groupType === LayerGroupType.BASE;
+      const id = `${isBase ? 'base' : 'note'}:${entry.id}`;
+
+      kernel.addLayer({
+        ...spec,
+        id,
+        groupType,
+        zIndex: isBase ? 0 : 300,
+        visible: isBase ? baseVisible.value : noteVisible.value,
+      });
+      loadedLayerIds.push(id);
+    }
+  }
+
+  /** 切换可见性时只调内核，不重建图层 */
+  function setGroupVisible(prefix, visible) {
+    for (const id of loadedLayerIds) {
+      if (id.startsWith(prefix)) props.kernel?.setLayerVisible(id, visible);
+    }
+  }
+
+  function toggle() {
+    expanded.value = !expanded.value;
+  }
+
+  function selectBaseMap(item) {
+    if (item.id === currentId.value) {
+      expanded.value = false;
+      return;
+    }
+    currentId.value = item.id;
+    // 换底图后子项需要重新选择，交给 applyBaseMap 取默认值
+    currentChildId.value = null;
+    emits('change', item);
+  }
+
+  function selectChild(child) {
+    currentChildId.value = child.id;
+    emits('childChange', child);
+  }
+
+  function onNoteVisibleChange(event) {
+    noteVisible.value = event.target.checked;
+    setGroupVisible('note:', noteVisible.value);
+    emits('noteChange', noteVisible.value);
+  }
+
+  function onBaseVisibleChange(event) {
+    baseVisible.value = event.target.checked;
+    setGroupVisible('base:', baseVisible.value);
+    emits('visibleChange', baseVisible.value);
+  }
+
+  watch(() => props.kernel, applyBaseMap, { immediate: true });
+  watch(items, applyBaseMap);
+  watch(currentId, applyBaseMap);
+  watch(currentChildId, applyBaseMap);
+
+  onBeforeUnmount(removeLoaded);
 </script>
 
-<style lang="less" scoped>
-  .arcgis-basemap-container {
+<style scoped>
+  .basemap-control {
+    display: inline-block;
+    user-select: none;
+  }
+
+  .stack {
     position: relative;
-    z-index: 9;
+  }
+
+  .stack-shadow {
+    position: absolute;
+    top: 50%;
+    width: 100%;
+    transform: translateY(-50%);
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+    pointer-events: none;
+  }
+
+  .current {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 64px;
+    padding: 4px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .current img,
+  .swatch {
+    display: block;
+    width: 56px;
+    height: 40px;
+    border-radius: 4px;
+    object-fit: cover;
+  }
+
+  .name {
+    font-size: 11px;
+    line-height: 14px;
+    color: #475569;
+  }
+
+  .panel {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    width: 168px;
+    padding: 8px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  }
+
+  .option {
     display: flex;
     align-items: center;
-    height: 70px;
-    margin-top: 10px;
+    gap: 8px;
+    width: 100%;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+  }
 
-    .base-map-wrap {
-      position: relative;
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-      padding: 8px 10px;
-      background: #fff;
-      box-shadow: 0px 4px 12px 2px rgba(0, 0, 0, 0.04);
-      box-shadow: 0px 2px 5px 0px rgba(0, 0, 0, 0.06);
+  .option + .option {
+    margin-top: 2px;
+  }
 
-      &.is-collapse {
-        box-shadow: none;
+  .option:hover {
+    background: #f1f5f9;
+  }
 
-        .base-map-item {
-          display: none;
+  .option.is-active {
+    border-color: #0fdc78;
+    background: #f0fdf7;
+  }
 
-          &.is-active {
-            display: block;
-            margin-left: 0;
-          }
-        }
-      }
+  .option img,
+  .option .swatch {
+    width: 36px;
+    height: 26px;
+  }
 
-      .base-map-item {
-        position: relative;
-        width: 74px;
-        height: 54px;
-        cursor: pointer;
-        z-index: 1;
-        background: #fff;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  .option .name {
+    font-size: 12px;
+    color: #334155;
+  }
 
-        & + .base-map-item {
-          margin-left: 6px;
-        }
+  .sub-list {
+    display: flex;
+    gap: 4px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+  }
 
-        &.is-active {
-          & > .map-type-name {
-            color: #fff;
-            background: #409eff;
-          }
-        }
+  .sub-option {
+    flex: 1 1 0;
+    padding: 3px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    font-size: 11px;
+    color: #475569;
+    cursor: pointer;
+  }
 
-        &:hover {
-          border-color: #409eff;
+  .sub-option.is-active {
+    border-color: #0fdc78;
+    background: #f0fdf7;
+    color: #047857;
+  }
 
-          .road-network {
-            display: inline-flex;
-          }
+  .switches {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+  }
 
-          .base-map-child {
-            display: block;
-          }
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #475569;
+    cursor: pointer;
+  }
 
-          .arrow {
-            display: block;
-          }
-        }
+  .switch + .switch {
+    margin-top: 4px;
+  }
 
-        .arrow {
-          display: none;
-          position: absolute;
-          top: -25px;
-          z-index: 9;
-          left: calc(50% - (11px / 2) - 14px);
-          border-top: solid 11px #fff;
-          border-left: solid 11px transparent;
-          border-right: solid 11px transparent;
-          border-bottom: solid 11px transparent;
-          box-shadow: 0px 4px 12px 2px rgba(0, 0, 0, 0.04);
-          box-shadow: 0px 2px 5px 0px rgba(0, 0, 0, 0.06);
-        }
-
-        .base-map-child {
-          display: none;
-          position: absolute;
-          left: -10px;
-          max-width: 352px;
-          padding-bottom: 25px;
-          cursor: default;
-
-          .base-map-child-content {
-            display: grid;
-            grid-template-columns: repeat(3, 100px);
-            grid-column-gap: 12px;
-            grid-row-gap: 12px;
-            padding: 12px 14px;
-            background: #fff;
-            box-shadow: 0px 4px 12px 2px rgba(0, 0, 0, 0.04);
-            box-shadow: 0px 2px 5px 0px rgba(0, 0, 0, 0.06);
-
-            .base-map-child-item {
-              position: relative;
-              border: 1px solid #e6e6e6;
-              width: 100px;
-              height: 24px;
-              padding: 5px 8px;
-              display: flex;
-              align-items: center;
-              cursor: pointer;
-
-              .check {
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                position: relative;
-                width: 14px;
-                height: 14px;
-                border-radius: 7px;
-                border: solid 1px #b8b8b8;
-                margin-right: 5px;
-              }
-
-              .child-name {
-                display: inline-block;
-                font-size: 12px;
-                color: #5e6166;
-                white-space: nowrap;
-                text-overflow: ellipsis;
-                overflow: hidden;
-              }
-
-              &:hover {
-                border-color: #409eff;
-              }
-
-              &.is-active {
-                background: #409eff;
-
-                .check::before {
-                  content: '';
-                  width: 8px;
-                  height: 8px;
-                  border-radius: 4px;
-                  background: #fff;
-                }
-
-                .child-name {
-                  color: #fff;
-                }
-              }
-
-              .map-type-name {
-                display: inline-flex;
-                right: 0;
-                align-items: center;
-                justify-content: center;
-              }
-            }
-          }
-        }
-
-        img {
-          width: 100%;
-          height: 100%;
-        }
-
-        .map-type-name {
-          display: inline-block;
-          position: absolute;
-          right: 0;
-          bottom: 0;
-          padding: 3px 4px;
-          color: #fff;
-          font-size: 12px;
-          line-height: 12px;
-          background: rgba(0, 0, 0, 0.7);
-        }
-      }
-    }
-
-    .select-wrap {
-      position: relative;
-      display: flex;
-      align-items: center;
-      margin-left: 8px;
-      width: 86px;
-      height: 64px;
-
-      .select-item {
-        position: relative;
-        width: 86px;
-        height: 64px;
-        cursor: pointer;
-        z-index: 1;
-        background: #fff;
-
-        img {
-          width: 100%;
-        }
-
-        .map-type-name {
-          display: inline-block;
-          position: absolute;
-          right: 0;
-          bottom: 0;
-          padding: 3px 4px;
-          color: #fff;
-          font-size: 12px;
-          line-height: 12px;
-          background: rgba(0, 0, 0, 0.7);
-        }
-
-        .road-network {
-          display: inline-flex;
-        }
-      }
-
-      .base-map-shadow {
-        position: absolute;
-        width: 3px;
-        height: 64px;
-        background: #181c29;
-      }
-
-      &:hover {
-        .select-item {
-          .map-type-name {
-            background: #409eff;
-          }
-        }
-      }
-    }
-
-    .road-network {
-      display: none;
-      position: absolute;
-      left: 0;
-      right: 0;
-      flex-direction: row;
-      align-items: center;
-      justify-content: center;
-      padding: 3px 0;
-      background: rgba(0, 0, 0, 0.7);
-
-      .road-network-text {
-        color: #fff;
-        font-size: 12px;
-        line-height: 12px;
-        margin-left: 6px;
-      }
-    }
+  .switch input {
+    width: 12px;
+    height: 12px;
+    accent-color: #0fdc78;
+    cursor: pointer;
   }
 </style>

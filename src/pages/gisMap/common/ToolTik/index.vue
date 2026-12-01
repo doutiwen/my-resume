@@ -1,226 +1,188 @@
 <template>
-  <div v-if="Object.keys(tookitRef).length > 0 && mapInstance"
-    :class="['arcgis-tool-warp', !isExpand ? 'un-expand' : '']" ref="ArcgisToolRef" id="ArcgisToolWarp">
-    <div class="tool-item expand-item" v-if="Object.keys(tookitRef).length > 1" @click="onExpand">
-      <el-icon>
-        <Expand v-if="isExpand" />
-        <Fold v-else />
-      </el-icon>
-      <div class="tool-name">折叠</div>
-    </div>
-    <el-tooltip effect="dark" :disabled="isExpand" :content="'属性查询'" placement="left">
-      <Query v-if="tookitRef?.query" ref="QueryRef" :mapInstance="mapInstance" :expandStatus="isExpand" />
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.query" />
-    <el-tooltip effect="dark" :disabled="isExpand" :content="'坐标定位'" placement="left">
-      <CoordinateLocate v-if="tookitRef?.locate" ref="LocateRef" :mapInstance="mapInstance" :expandStatus="isExpand"
-        :symbol="tookitRef?.mapDrawSymbol" :onLocate="onLocateHandle" />
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.locate" />
+  <div class="tool-kit" :class="{ 'is-collapsed': collapsed }">
+    <button type="button" class="collapse-btn" :title="collapsed ? '展开工具' : '收起工具'" @click="toggleCollapse">
+      {{ collapsed ? '›' : '‹' }}
+    </button>
 
-    <el-tooltip effect="dark" :disabled="isExpand" :content="'坐标拾取'" placement="left">
-      <CoordinatePickUp v-if="tookitRef?.pickup" ref="PickupRef" :mapInstance="mapInstance" :expandStatus="isExpand"
-        :symbol="tookitRef?.mapDrawSymbol" :onPick="onLocateHandle" />
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.pickup" />
-    <el-tooltip effect="dark" :disabled="isExpand" :content="'测距离'" placement="left">
-      <MeasureDistance v-if="tookitRef?.distance" :mapInstance="mapInstance" :symbol="tookitRef?.mapDrawSymbol"
-        @onComplete="onComplete" @onRemove="onRemove" @onCancel="onCancel" />
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.distance" />
-    <el-tooltip effect="dark" :disabled="isExpand" :content="'测面积'" placement="left">
-      <MeasureArea v-if="tookitRef?.surface" :mapInstance="mapInstance" :symbol="tookitRef?.mapDrawSymbol"
-        @onComplete="onComplete" @onRemove="onRemove" @onCancel="onCancel" />
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.sign?.show" />
-        <el-tooltip effect="dark" v-if="tookitRef?.sign?.show" :disabled="isExpand" :content="'标记'" placement="left">
-            <MapSign :mapInstance="mapInstance"></MapSign>
-        </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.screen" />
-    <el-tooltip effect="dark" v-if="tookitRef?.swipe" :disabled="isExpand" :content="'卷帘对比'" placement="left">
-      <span class="tool-item measure-area" :style="style" @click="(event) => {
-        onScreen(event);
-      }
-        ">
-        <com-icon name="gongju_fenpingduibi" />
-        <div class="tool-name">分屏对比</div>
-      </span>
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.swipe" />
-    <el-tooltip effect="dark" v-if="tookitRef?.swipe" :disabled="isExpand" :content="'卷帘对比'" placement="left">
-      <span class="tool-item measure-area" :style="style" @click="(event) => {
-        onSwipe(event);
-      }
-        ">
-        <com-icon name="gongju_juanlianduibi" />
-        <div class="tool-name">卷帘对比</div>
-      </span>
-    </el-tooltip>
-    <el-divider class="tool-divider" v-if="!isExpand && tookitRef?.print" />
-    <el-tooltip effect="dark" v-if="tookitRef?.print" :disabled="isExpand" :content="'地图打印'" placement="left">
-      <span class="tool-item measure-area" :style="style" @click="(event) => { onPrint(event) }">
-        <com-icon name="gongju_dayin" />
-        <div class="tool-name">地图打印</div>
-      </span>
-    </el-tooltip>
-    <MapSwipe v-if="showSwipe && tookitRef?.swipe && mapInstance" :mapInstance="mapInstance" ref="SwipeRef"
-      @onClose="showSwipe = false" />
-    <MapPrint v-if="showPrint && tookitRef?.print && mapInstance" :mapInstance="mapInstance" ref="PrintRef"
-      @onClose="showPrint = false" />
-    <Screen v-if="showScreen && tookitRef?.screen && mapInstance" :mapInstance="mapInstance" ref="ScreenRef"
-      @onClose="showScreen = false" />
+    <div v-if="!collapsed" class="tool-body">
+      <button
+        v-for="tool in DRAW_TOOLS"
+        :key="tool.code"
+        type="button"
+        :class="['tool-btn', activeTool === tool.code && 'is-active']"
+        :title="`绘制${tool.label}`"
+        @click="useDrawTool(tool.code)"
+      >
+        <span class="tool-label">{{ tool.label }}</span>
+      </button>
+
+      <button type="button" class="tool-btn danger" title="清除绘制结果" @click="clearSketch">
+        <span class="tool-label">清除</span>
+      </button>
+
+      <!-- 其他控件（坐标定位、拾取等）由外部通过插槽注入 -->
+      <slot />
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, toRefs } from 'vue';
-import MeasureDistance from './Measure/Distance.vue';
-import MeasureArea from './Measure/AreaMea.vue';
-import MapSwipe from './MapSwipe/index.vue';
-import Screen from '@/components/Screen/index.vue';
-import MapPrint from './MapPrint/index.vue';
-import Query from '@/components/Query/index.vue';
-import MapSign from './MapSign/index.vue';
-import CoordinateLocate from '../widgets/CoordinateLocate/index.vue';
-import CoordinatePickUp from '../widgets/CoordinatePickUp/index.vue';
+  import { onBeforeUnmount, ref, watch } from 'vue';
+  import { LayerGroupType, LayerKind } from '../kernel/index.js';
+  import { DRAW_TOOLS, createDrawTool } from './Draw/index.js';
 
-const props = defineProps({
-  config: { type: Object, default: () => ({}) },
-  mapInstance: { type: Object, default: () => ({}) }
-});
-const emits = defineEmits(['onLoaded']);
-const { config, mapInstance } = toRefs(props);
+  defineOptions({ name: 'com-tool-kit' });
 
-const ArcgisToolRef = ref();
-const tookitRef = ref(config?.value?.widgets?.toolKit);
-const isExpand = ref(true);
-const showQuery = ref(true);
-const SwipeRef = ref(null);
-const ScreenRef = ref(null);
-const PrintRef = ref(null);
-const QueryRef = ref();
-const LocateRef = ref();
-const PickupRef = ref();
-const showSwipe = ref(false);
-const showPrint = ref(false);
-const showScreen = ref(false);
-const onExpand = () => {
-  isExpand.value = !isExpand.value;
-};
+  const SKETCH_LAYER_ID = 'tooltik:sketch';
 
-const onComplete = (data) => {
-  console.log(data);
-};
+  const props = defineProps({
+    /** 渲染内核实例 */
+    kernel: { type: Object, default: null },
+    /** 初始是否收起 */
+    defaultCollapsed: { type: Boolean, default: false },
+    style: { type: Object, default: () => ({}) },
+  });
 
-const onRemove = (layerId) => {
-  console.log(layerId);
-};
+  const emits = defineEmits(['drawComplete', 'activate']);
 
-const onCancel = () => {
-  console.log('cancel');
-};
+  const collapsed = ref(props.defaultCollapsed);
+  const activeTool = ref(null);
 
-const onSwipe = (event) => {
-  if (!showSwipe.value) {
-    showSwipe.value = true;
+  let drawTool = null;
+
+  /** 草图图层：绘制结果实时写入这里 */
+  function ensureSketchLayer() {
+    const kernel = props.kernel;
+    if (!kernel) return;
+
+    kernel.removeLayer(SKETCH_LAYER_ID);
+    kernel.addLayer({
+      id: SKETCH_LAYER_ID,
+      kind: LayerKind.VECTOR,
+      groupType: LayerGroupType.SKETCH,
+      features: [],
+      style: {
+        fillColor: 'rgba(15, 220, 120, 0.20)',
+        strokeColor: '#0fdc78',
+        strokeWidth: 2,
+        pointColor: '#0fdc78',
+        pointRadius: 5,
+      },
+    });
   }
-};
 
-const onScreen = (event) => {
-  if (!showScreen.value) {
-    showScreen.value = true
+  function bindKernel(kernel) {
+    drawTool?.destroy();
+    drawTool = null;
+    activeTool.value = null;
+
+    if (!kernel) return;
+
+    ensureSketchLayer();
+    drawTool = createDrawTool({ kernel, layerId: SKETCH_LAYER_ID });
+    drawTool.on('complete', (payload) => {
+      emits('drawComplete', payload);
+    });
   }
-}
 
-const onPrint = (event) => {
-  if (!showPrint.value) {
-    showPrint.value = true;
+  watch(() => props.kernel, bindKernel, { immediate: true });
+
+  function toggleCollapse() {
+    collapsed.value = !collapsed.value;
   }
-}
 
-const closeCommon = () => {
-  clearLocate();
-  clearPickup();
-};
+  /** 再次点击同一个工具表示结束绘制 */
+  function useDrawTool(code) {
+    if (!drawTool) return;
+    if (activeTool.value === code) {
+      drawTool.deactivate();
+      activeTool.value = null;
+      return;
+    }
+    drawTool.activate(code);
+    activeTool.value = code;
+    emits('activate', { type: code });
+  }
 
-const clearQuery = () => {
-  if (QueryRef?.value?.onClear) QueryRef.value?.onClear();
-};
+  function clearSketch() {
+    drawTool?.deactivate();
+    activeTool.value = null;
+    ensureSketchLayer();
+  }
 
-const clearLocate = () => {
-  if (LocateRef.value?.onClear) LocateRef.value.onClear();
-};
+  onBeforeUnmount(() => {
+    drawTool?.destroy();
+    drawTool = null;
+  });
 
-const clearPickup = () => {
-  if (PickupRef.value?.onClear) PickupRef.value?.onClear();
-};
-
-const onLocateHandle = () => {
-  clearQuery();
-  clearLocate();
-  clearPickup();
-};
+  defineExpose({ clearSketch, DRAW_TOOLS });
 </script>
 
-<style lang="less" scoped>
-.arcgis-tool-warp {
-  position: absolute;
-  width: auto;
-  cursor: pointer;
-  background-color: #fff;
-  text-align: center;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  width: 98px;
-  right: 0;
-  top: 52px;
-
-  .is-hidden-tip {
-    padding: 0;
-    border: none;
+<style scoped>
+  .tool-kit {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
   }
 
-  &.un-expand {
-    width: 32px;
-
-    .tool-name {
-      display: none;
-    }
-
-    :deep(.tool-name) {
-      display: none;
-    }
+  .collapse-btn {
+    width: 22px;
+    height: 32px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 13px;
+    line-height: 1;
+    color: #64748b;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
   }
 
-  .tool-divider {
-    width: 14px;
-    min-width: unset !important;
-    margin: 0px 9px;
+  .collapse-btn:hover {
+    background: #f1f5f9;
   }
 
-  ::v-deep(.tool-item) {
-    position: relative;
+  .tool-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  }
+
+  .tool-btn {
     display: flex;
     align-items: center;
-    justify-content: flex-start;
-    padding: 8px;
-
-    &.expand-item {
-      background-color: var(--color-theme-main5);
-      color: white;
-
-      &:hover {
-        background-color: var(--color-theme-main5);
-      }
-    }
-
-    &:hover {
-      background-color: #f5f5f5;
-    }
-
-    .tool-name {
-      font-size: 14px;
-      margin-left: 6px;
-    }
+    justify-content: center;
+    min-width: 52px;
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
   }
-}
+
+  .tool-btn:hover {
+    background: #f1f5f9;
+  }
+
+  .tool-btn.is-active {
+    border-color: #0fdc78;
+    background: #f0fdf7;
+    color: #047857;
+    font-weight: 600;
+  }
+
+  .tool-btn.danger {
+    color: #b91c1c;
+    background: #fef2f2;
+  }
+
+  .tool-label {
+    line-height: 16px;
+  }
 </style>

@@ -1,235 +1,230 @@
 <template>
-  <div>
-    <span class="tool-item widgets-location" :style="style" @click="onLocateHandle">
-      <com-icon name="gongju_zuobiaoshiqu" v-if="!slots.icon" />
-      <slot name="icon" v-if="slots.icon"></slot>
-      <div class="tool-name" v-if="!slots.title">{{ title }}</div>
-      <slot name="title" v-if="slots.title"></slot>
-    </span>
+  <div class="coordinate-pick">
+    <button type="button" :class="['trigger', active && 'is-active']" :style="style" @click="toggle">
+      <slot name="icon">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path
+            d="M4 12V5a1 1 0 0 1 1-1h7M20 12v7a1 1 0 0 1-1 1h-7"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+          <circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.6" />
+        </svg>
+      </slot>
+      <span class="trigger-name">{{ title }}</span>
+    </button>
 
-    <div v-if="!isEmpty(position)" :class="['coordinateWrap', { minOffsetWrap: !expandStatus }]">
-      <div class="topHeader">
-        <span>坐标拾取</span>
-        <div class="closeIcon">
-          <el-icon @click="activeStatus = false"><CircleClose /></el-icon>
+    <div v-if="hasPosition" :class="['panel', { 'is-compact': !expandStatus }]">
+      <header class="panel-head">
+        <span class="panel-title">坐标拾取</span>
+        <button type="button" class="close-btn" title="关闭" @click="close">×</button>
+      </header>
+
+      <div class="panel-body">
+        <div class="field">
+          <span class="field-label">经度</span>
+          <input class="input" readonly :value="lonText" />
         </div>
-      </div>
-      <div class="coordinateContent">
-        <div class="coordinateItem">
-          <span class="itemLabel">经度：</span>
-          <div class="itemValue">
-            <el-input maxlength="18" readonly :value="position.longitude" />
-          </div>
+        <div class="field">
+          <span class="field-label">纬度</span>
+          <input class="input" readonly :value="latText" />
         </div>
-        <div class="coordinateItem">
-          <span class="itemLabel">纬度：</span>
-          <div class="itemValue">
-            <el-input maxlength="18" readonly :value="position.latitude" />
-          </div>
-        </div>
-        <div v-if="mapType === '3D'" class="coordinateItem">
-          <span class="itemLabel">高程：</span>
-          <div class="itemValue">
-            <el-input maxlength="18" readonly :value="position.height" />
-          </div>
-        </div>
-      </div>
-      <div class="bottomBtn">
-        <span v-if="errorText" class="errorText" :title="errorText">{{ errorText }}</span>
+        <p class="hint">在地图上点击即可拾取坐标</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-  import { ref, toRefs, watch, useSlots, onMounted } from 'vue';
-  import { isEmpty } from 'lodash-es';
+  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { KernelEvent } from '../../kernel/index.js';
+
+  defineOptions({ name: 'com-widgets-coordinate-pickup' });
 
   const props = defineProps({
+    /** 渲染内核实例 */
+    kernel: { type: Object, default: null },
     title: { type: String, default: '坐标拾取' },
-    mapInstance: { type: Object, default: () => ({}) },
-    onPick: { type: Function, default: null },
-    expandStatus: { type: Boolean, default: false },
-  });
-  const slots = useSlots();
-  const { expandStatus } = toRefs(props);
-  const { mapInstance, onPick } = props;
-
-  const emits = defineEmits(['update:expandStatus']);
-
-  defineOptions({
-    name: 'com-measure-location',
+    /** 工具栏是否展开，收起时面板需要贴边 */
+    expandStatus: { type: Boolean, default: true },
+    style: { type: Object, default: () => ({}) },
   });
 
-  let MapViewClickHandle = null;
-  // State management using Vue's ref
-  const activeStatus = ref(false);
-  const position = ref({});
-  const errorText = ref('');
-  const mapType = ref(mapInstance?.MapView?.type || '2d');
+  const emits = defineEmits(['pick', 'close']);
 
-  // Watchers and lifecycle hooks
-  watch(activeStatus, (newVal) => {
-    console.log('newVal pick', newVal, 'mapInstance', mapInstance);
-    if (newVal) {
-      MapViewClickHandle = mapInstance?.MapView?.on('click', (event) => {
-        const {
-          mapPoint: { longitude, latitude, z },
-        } = event;
-        position.value = { longitude, latitude, height: z };
-      });
-    } else {
-      position.value = {};
-      if (MapViewClickHandle) {
-        MapViewClickHandle.remove();
-        MapViewClickHandle = null;
-      }
+  const active = ref(false);
+  /** 拾取到的经纬度；null 表示尚未拾取 */
+  const position = ref(null);
+
+  let offClick = null;
+
+  const hasPosition = computed(() => Boolean(position.value));
+  const lonText = computed(() =>
+    position.value ? position.value[0].toFixed(6) : ''
+  );
+  const latText = computed(() =>
+    position.value ? position.value[1].toFixed(6) : ''
+  );
+
+  /** 激活时挂上地图点击；关闭或内核重建时同步解绑 */
+  function bindClick(kernel, isActive) {
+    offClick?.();
+    offClick = null;
+    if (!kernel || !isActive) return;
+
+    offClick = kernel.on(KernelEvent.CLICK, (event) => {
+      const lonLat = kernel.screenToLonLat(event.pixel);
+      if (!lonLat) return;
+      position.value = lonLat;
+      emits('pick', lonLat);
+    });
+  }
+
+  watch(
+    [() => props.kernel, active],
+    ([kernel, isActive]) => bindClick(kernel, isActive),
+    { immediate: true }
+  );
+
+  function toggle() {
+    active.value = !active.value;
+    if (!active.value) {
+      position.value = null;
+      emits('close');
     }
+  }
+
+  function close() {
+    active.value = false;
+    position.value = null;
+    emits('close');
+  }
+
+  /** 供父组件（如工具栏）统一清理 */
+  function onClear() {
+    position.value = null;
+  }
+
+  onBeforeUnmount(() => {
+    offClick?.();
+    offClick = null;
   });
 
-  const onLocateHandle = () => {
-    if (onPick) onPick();
-    activeStatus.value = true;
-  };
-
-  const onClear = () => {
-    if (activeStatus.value) {
-      activeStatus.value = false;
-    }
-  };
-
-  defineExpose({
-    onClear,
-  });
-
-  onMounted(() => {
-    // handle logic when component is mounted
-  });
+  defineExpose({ onClear, close });
 </script>
 
-<style lang="less" scoped>
-  @import '@/theme/colors.less';
-  .widgets-location {
+<style scoped>
+  .coordinate-pick {
     position: relative;
-    display: inline-flex;
-    cursor: pointer;
-    width: inherit;
-    align-items: center;
-    justify-content: center;
-    padding: 0 8px;
-    background-color: inherit;
-    .tool-name {
-      font-size: 14px;
-      margin-left: 6px;
-    }
+    display: inline-block;
   }
-  .locateContainer {
-    position: relative;
-  }
-  .toolItem {
-    height: 32px;
-    line-height: 32px;
-    padding: 0;
-    justify-content: center;
-    text-align: center;
-    cursor: pointer;
-    &:first-child {
-      margin-top: 4px;
-    }
-    &.unExpandItem {
-      .esri-icon,
-      .iconfont {
-        font-size: 14px;
-        margin-right: 0;
-      }
-    }
-    &.activeItem {
-      color: @main-color;
-    }
-    ::v-deep(.esri-icon, .iconfont) {
-      font-size: 14px;
-      margin-right: 6px;
-    }
-  }
-  .coordinateWrap {
-    position: absolute;
-    width: 286px;
-    height: auto;
-    background: white;
-    right: 110px;
-    top: 0;
-    padding-bottom: 10px;
-    &.minOffsetWrap {
-      right: 45px;
-    }
-    .topHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      height: 35px;
-      border-bottom: 1px solid #f5f5f5;
-      padding-left: 16px;
-      .switch {
-        margin-left: 60px;
-        margin-right: 16px;
-        cursor: pointer;
-      }
-      .closeIcon {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-        width: 36px;
-        height: 36px;
-        color: rgb(26, 102, 255);
-        background-color: rgba(26, 102, 255, 0.1);
-      }
-    }
-    .coordinateContent {
-      width: 100%;
-      padding: 8px 16px;
-      .coordinateItem {
-        display: flex;
-        position: relative;
-        width: 100%;
-        height: 46px;
-        align-items: center;
-        justify-content: space-between;
-        .itemValue {
-          width: calc(100% - 45px);
-          ::v-deep(.el-input) {
-            background: #f5f5f5;
-            border: none;
-            box-shadow: none;
-          }
-          .longWarp,
-          .latWrap {
-            display: flex;
-            ::v-deep(.el-input) {
-              flex: 1;
-            }
-          }
-        }
-      }
-    }
-    .bottomBtn {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 0px 16px 16px 16px;
 
-      .errorText {
-        margin-right: 16px;
-        color: #ff4d4f;
-        font-size: 12px;
-        overflow: hidden;
-        -webkit-line-clamp: 2;
-        text-overflow: ellipsis;
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-      }
-    }
+  .trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .trigger:hover {
+    background: #f1f5f9;
+  }
+
+  .trigger.is-active {
+    border-color: #0fdc78;
+    color: #047857;
+  }
+
+  .panel {
+    position: absolute;
+    top: 40px;
+    left: 0;
+    z-index: 20;
+    width: 208px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+  }
+
+  .panel.is-compact {
+    top: 36px;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    background: #f5f6f7;
+    border-radius: 10px 10px 0 0;
+  }
+
+  .panel-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  .close-btn {
+    padding: 0 2px;
+    border: none;
+    background: transparent;
+    font-size: 14px;
+    line-height: 1;
+    color: #94a3b8;
+    cursor: pointer;
+  }
+
+  .close-btn:hover {
+    color: #475569;
+  }
+
+  .panel-body {
+    padding: 10px;
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .field + .field {
+    margin-top: 8px;
+  }
+
+  .field-label {
+    flex: 0 0 auto;
+    width: 28px;
+    font-size: 12px;
+    color: #475569;
+  }
+
+  .input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    padding: 4px 6px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 12px;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hint {
+    margin: 8px 0 0;
+    font-size: 11px;
+    color: #94a3b8;
   }
 </style>

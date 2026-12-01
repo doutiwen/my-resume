@@ -1,563 +1,528 @@
 <template>
-  <div>
-    <span
-      class="tool-item map-tag"
-      @click="
-        (event) => {
-          onSign(event);
-        }
-      "
+  <div class="map-sign" :style="style">
+    <!-- 收起状态：只留一个入口 -->
+    <button
+      v-if="!panelOpen"
+      type="button"
+      :class="['sign-trigger', placementClass]"
+      :style="offsetStyle"
+      @click="openPanel"
     >
-      <com-icon name="gongju_biaoji" v-if="!slots.icon" />
-      <slot name="icon" v-if="slots.icon"></slot>
-      <div class="tool-name" v-if="!slots.title">{{ title }}</div>
-      <slot name="title" v-if="slots.title"></slot>
-    </span>
-    <div
-      class="tag-container-wrap"
-      v-if="showPanel"
-      :style="{ height: `calc(100vh - ${disTop + 16}px)` }"
-    >
-      <div class="tag-title-wrap">
-        <span>{{ title }}</span>
-        <span class="tag-close" @click.stop="onClosePanel">
-          <el-icon :size="18">
-            <Close />
-          </el-icon>
-        </span>
-      </div>
-      <div class="marker-handle">
-        <el-button type="primary" style="width: 50%">
-          <MeasurePoint
-            ref="PointRef"
-            v-if="MapIns"
-            :mapInstance="MapIns"
-            :isSingle="true"
-            :isDrawToMap="false"
-            :symbol="{
-              point: {
-                color: '#11F5FF',
-                size: 12,
-                outlineColor: '#fff',
-                outlineWidth: 1,
-                outlineStyle: 'solid',
-              },
-            }"
-            :style="{ width: '100%', background: 'transparent' }"
-            :title="'添加标记'"
-            :tipText="'单击标记位置，右键结束'"
-            @onComplete="onComplete"
-            @onRemove="onRemove"
-            @on-cancel="onCancel"
-          >
-            <template #icon>
-              <el-icon>
-                <Plus />
-              </el-icon>
-            </template>
-          </MeasurePoint>
-          <!-- <el-icon>
-                        <Plus />
-                    </el-icon>
-                    <span>添加标记</span> -->
-        </el-button>
-        <el-button
-          type="danger"
-          plain
-          :disabled="!checkedKeys?.length"
-          style="width: 50%"
-          @click.stop="onClearAllMarker"
+      标注
+    </button>
+
+    <section v-else :class="['sign-panel', placementClass]" :style="offsetStyle">
+      <header class="sign-head">
+        <span class="sign-title">{{ title }}</span>
+        <button type="button" class="icon-btn" title="关闭" @click="closePanel">×</button>
+      </header>
+
+      <div class="sign-actions">
+        <button
+          type="button"
+          :class="['sign-btn', 'primary', drawing && 'is-active']"
+          @click="toggleDraw"
         >
-          <el-icon>
-            <Delete />
-          </el-icon>
-          <span>清空标记</span>
-        </el-button>
+          {{ drawing ? '结束标注' : '添加标记' }}
+        </button>
+        <button type="button" class="sign-btn" :disabled="!markers.length" @click="clearAll">
+          清空
+        </button>
       </div>
-      <div class="marker-content-wrap" v-loading.lock="queryLoading">
-        <el-scrollbar height="100%">
-          <div class="marker-list">
-            <div class="list-item is-header">
-              <div class="marker-label">我的标记</div>
-              <div class="marker-action">操作</div>
-            </div>
-            <div class="list-item" v-for="(item, index) in markerList" :key="item.id">
-              <div class="marker-label">
-                <el-checkbox
-                  :model-value="true"
-                  v-if="checkedKeys.includes(item.id)"
-                  label=""
-                  size="large"
-                  @change="
-                    (e) => {
-                      onAddOrMoveMarkHandle(item, false);
-                    }
-                  "
-                />
-                <el-checkbox
-                  :model-value="false"
-                  v-if="!checkedKeys.includes(item.id)"
-                  label=""
-                  size="large"
-                  @change="
-                    (e) => {
-                      onAddOrMoveMarkHandle(item, true);
-                    }
-                  "
-                />
-                <span class="marker-name" :title="item.labelName">{{ item.labelName }}</span>
-              </div>
-              <div class="marker-action">
-                <com-icon
-                  :color="'#409eff'"
-                  :size="16"
-                  name="dingwei"
-                  title="定位"
-                  @click.stop="onAddOrMoveMarkHandle(item, true)"
-                />
-                <el-divider direction="vertical" />
-                <com-icon
-                  :color="'rgb(245 108 108)'"
-                  :size="16"
-                  name="shanchu"
-                  title="删除"
-                  @click.stop="onRemoveMarkHandle(item, 1)"
-                />
-              </div>
-            </div>
+
+      <p v-if="drawing" class="sign-hint">在地图上单击放置标记，可连续添加</p>
+      <p v-else-if="!markers.length" class="sign-hint">还没有标记</p>
+
+      <ul v-if="markers.length" class="sign-list">
+        <li
+          v-for="marker in markers"
+          :key="marker.id"
+          :class="['sign-item', editing?.id === marker.id && 'is-active']"
+        >
+          <span class="dot" :style="{ backgroundColor: marker.color }"></span>
+          <div class="item-main">
+            <span class="name" :title="marker.name" @click="locate(marker)">{{ marker.name }}</span>
+            <span class="coord">{{ formatLonLat(marker.lonLat) }}</span>
           </div>
-        </el-scrollbar>
+          <button type="button" class="link" @click="editMarker(marker)">编辑</button>
+          <button type="button" class="link danger" @click="removeMarker(marker)">删除</button>
+        </li>
+      </ul>
+    </section>
+
+    <!-- 编辑气泡：位置由 kernel.lonLatToScreen 计算，随视图变化跟随要素 -->
+    <div
+      v-if="editing && popup.visible"
+      class="sign-popup"
+      :style="{ left: `${popup.left}px`, top: `${popup.top}px` }"
+    >
+      <input
+        ref="nameInputRef"
+        v-model.trim="editing.name"
+        class="sign-input"
+        maxlength="20"
+        placeholder="标记名称"
+        @keyup.enter="saveEditing"
+        @keyup.esc="cancelEditing"
+      />
+      <div class="popup-actions">
+        <button type="button" class="sign-btn primary" @click="saveEditing">保存</button>
+        <button type="button" class="sign-btn" @click="cancelEditing">取消</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-  import { ref, toRefs, h, useSlots, onMounted, toRaw, onUnmounted } from 'vue';
-  import { isEmpty, cloneDeep } from 'lodash-es';
-  import { ElMessage, ElMessageBox } from 'element-plus';
-  import MeasurePoint from '../Measure/Point.vue';
-  import { Graphic, GraphicsLayer, watchUtils } from '../../modules';
-  import { MarkerIconImage } from './_Data.js';
-  import { CreateLabel2D, CreateLabelForThreeD, GetScreenPoint } from '../Draw/utils.js';
-  import PointEdit from './PointEdit.vue';
+  import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+  import { DrawType, KernelEvent, LayerGroupType, LayerKind } from '../../kernel/index.js';
+  import {
+    MARKER_DRAFT_LAYER_ID,
+    MARKER_LAYER_ID,
+    createMarkerId,
+    createMarkerLayerSpec,
+    formatLonLat,
+    loadMarkers,
+    pickMarkerColor,
+    saveMarkers,
+  } from './markers.js';
 
-  defineOptions({
-    name: 'com-map-tag',
-  });
-
-  let MapDragEvent = null;
-  let MapScaleEvent = null;
-  let MapResizeEvent = null;
-  let MapCenterEvent = null;
-  const GraphicLayerId = [];
-  let graphicsLayer = null;
-  let pointEditTooltip = null;
+  defineOptions({ name: 'com-map-sign' });
 
   const props = defineProps({
-    mapInstance: { type: Object, default: () => ({}) },
-    title: { type: String, default: '标记' },
+    /** 渲染内核实例 */
+    kernel: { type: Object, default: null },
+    title: { type: String, default: '我的标记' },
+    /** localStorage 键名，便于同一页面放多个互不干扰的标注工具 */
+    storageKey: { type: String, default: 'gisMap:markers' },
+    /** 面板停靠位置，与内核 addWidget 的位置枚举一致 */
+    placement: { type: String, default: 'top-left' },
+    /** 在停靠位置基础上的像素偏移，便于与页面上其他挂件错开 */
+    offsetX: { type: Number, default: 0 },
+    offsetY: { type: Number, default: 0 },
+    style: { type: Object, default: () => ({}) },
   });
-  const slots = useSlots();
-  const { mapInstance: MapIns } = toRefs(props);
 
-  const emits = defineEmits(['update:expandStatus']);
+  const emits = defineEmits(['change', 'locate', 'complete']);
 
-  const MapInstance = toRaw(MapIns.value);
-  const SignAttributes = MapInstance?.config?.widgets?.toolKit?.sign;
-  let MapViewClickHandle = null;
-  const queryLoading = ref(false);
-  const showPanel = ref(false);
-  const disTop = ref(52);
-  const currentMapMode = ref(MapInstance?.MapView?.type === '3d' ? '3D' : '2D');
-  const markerList = ref([]);
-  const checkedList = ref([]);
-  const checkedKeys = ref([]);
-  const editPointModalData = ref(undefined);
+  const panelOpen = ref(false);
+  const drawing = ref(false);
+  const markers = ref(loadMarkers(props.storageKey));
+  const editing = ref(null);
+  const nameInputRef = ref(null);
+  const popup = reactive({ visible: false, left: 0, top: 0 });
 
-  const onQueyList = () => {
-    if (!SignAttributes?.onQuery) return;
-    queryLoading.value = true;
-    SignAttributes?.onQuery()
-      .then((res) => {
-        markerList.value = res?.data?.data || [];
-        queryLoading.value = false;
-      })
-      .catch(() => {
-        queryLoading.value = false;
-      });
-  };
+  const placementClass = `is-${props.placement}`;
 
-  const onSign = (event) => {
-    showPanel.value = true;
-    onQueyList();
-    setEventHandle();
-  };
+  /** 偏移用 transform 实现，不影响绝对定位的锚点 */
+  const offsetStyle = computed(() => ({
+    transform: `translate(${props.offsetX}px, ${props.offsetY}px)`,
+  }));
 
-  const onClosePanel = () => {
-    onDestroyMapviewEvent();
-    showPanel.value = false;
-    onClearAllMarker();
-  };
+  let session = null;
+  let offViewChange = null;
 
-  // 创建 GraphicLayer
-  const createGraphicLayer = (graphics) => {
-    graphicsLayer = new GraphicsLayer({
-      graphics,
-    });
-    return graphicsLayer;
-  };
+  /** 标记图层整体重建：数据量小，重建比增量维护 source 更简单，也不用碰引擎内部对象 */
+  function syncLayer() {
+    const kernel = props.kernel;
+    if (!kernel) return;
+    kernel.removeLayer(MARKER_LAYER_ID);
+    if (!markers.value.length) return;
+    kernel.addLayer(createMarkerLayerSpec(markers.value));
+  }
 
-  const onComplete = (data) => {
-    if (data?.points?.length > 0) {
-      const newObj = {
-        name: '我的标记',
-        iconIndex: '1',
-        key: '',
-        id: '',
-      };
-      const x = data?.points?.[0]?.[0];
-      const y = data?.points?.[0]?.[1];
-      if (x && y) {
-        MapInstance?.MapView.goTo({ center: [x, y] }).then(() => {
-          onEditMarkerByModal(newObj, { x: data?.points?.[0]?.[0], y: data?.points?.[0]?.[1] });
-        });
-      }
-      setTimeout(() => {}, 0);
-    }
-  };
-
-  const onRemove = () => {};
-
-  const onCancel = () => {};
-
-  //清空地图上的标记
-  const onClearAllMarker = () => {
-    destroyEditModal();
-    const _allChecked = cloneDeep(checkedList.value);
-    _allChecked?.length > 0 &&
-      _allChecked?.map((s) => {
-        onAddOrMoveMarkHandle(s, false);
-      });
-  };
-
-  /**
-   * @Title: 删除标记
-   * @type: 删除类型 1: 从历史记录中删除 2: 从地图中删除
-   */
-  const onRemoveMarkHandle = (data, type) => {
-    destroyEditModal();
-    if (type === 1) {
-      ElMessageBox.confirm('确定后该标记将会从历史标记中移除', '您是否确定要删除该条标记?', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      })
-        .then(() => {
-          onAddOrMoveMarkHandle(data, false);
-          SignAttributes?.onDelete(data?.id)
-            .then((res) => {
-              if (res?.code === 200 && res?.success) {
-                onQueyList();
-                ElMessage.success('操作成功');
-              } else {
-                ElMessage.error(res?.message);
-              }
-            })
-            .catch((err) => {
-              ElMessage.error(err);
-            });
-        })
-        .catch(() => {});
-    } else {
-      onAddOrMoveMarkHandle(data, false);
-    }
-  };
-
-  /**
-   * @Title: 添加标记点至图层或移除标记点
-   */
-  const onAddOrMoveMarkHandle = (data, isCheck) => {
-    const _oldSelectKeys = cloneDeep(checkedKeys.value);
-    const _oldSelectList = cloneDeep(checkedList.value);
-    const index = _oldSelectKeys.indexOf(data.id);
-    if (isCheck) {
-      if (index === -1) {
-        _oldSelectKeys.push(data.id);
-        _oldSelectList.push(data);
-        addMarkerToMap(data);
-      } else {
-        addMarkerToMap(data);
-      }
-    } else {
-      if (index > -1) {
-        _oldSelectKeys.splice(index, 1);
-        _oldSelectList.splice(index, 1);
-      }
-      removeMarkerFromMap(data?.id);
-    }
-    checkedKeys.value = [..._oldSelectKeys];
-    checkedList.value = [..._oldSelectList];
-  };
-
-  const addMarkerToMap = (d) => {
-    const layers = MapInstance?.Map.layers.items;
-    const {
-      id,
-      labelIcon,
-      labelName,
-      labelPoints: { x, y },
-    } = d;
-    if (layers && layers.length) {
-      const existLayer = layers.filter((layer) => layer.isKey === id)[0];
-      if (existLayer) {
-        MapInstance?.MapView.goTo({ center: [x, y], zoom: 12 });
-        return;
-      }
-    }
-    const markerObj = MarkerIconImage?.find((f) => f?.value === labelIcon);
-    const symbol =
-      currentMapMode.value === '3D'
-        ? {
-            type: 'point-3d',
-            symbolLayers: [
-              {
-                anchor: 'relative',
-                anchorPosition: { x: 0, y: 0.7 },
-                type: 'icon',
-                size: 18,
-                resource: { href: markerObj?.href || MarkerIconImage?.[0]?.href },
-              },
-            ],
-          }
-        : {
-            type: 'picture-marker',
-            url: markerObj?.href || MarkerIconImage?.[0]?.href,
-            width: '18px',
-            height: '24px',
-          };
-    // 点图片
-    const pointGraphic = new Graphic({
-      geometry: {
-        type: 'point',
-        x,
-        y,
-        spatialReference: MapInstance?.MapView.spatialReference,
+  /** 绘制用的临时图层；每次重开绘制会话都要换成新的 source */
+  function ensureDraftLayer() {
+    const kernel = props.kernel;
+    if (!kernel) return;
+    kernel.removeLayer(MARKER_DRAFT_LAYER_ID);
+    kernel.addLayer({
+      id: MARKER_DRAFT_LAYER_ID,
+      kind: LayerKind.VECTOR,
+      groupType: LayerGroupType.SKETCH,
+      features: [],
+      style: {
+        pointColor: '#0ea5e9',
+        pointRadius: 6,
+        pointStrokeColor: '#ffffff',
+        pointStrokeWidth: 2,
       },
-      symbol,
     });
-    const [RectGraphic, LabelGraphic] =
-      currentMapMode.value === '3D'
-        ? CreateLabelForThreeD({
-            coordinates: { x, y },
-            text: labelName,
-            MapInstance,
-            textColor: 'white',
-            onClick: () =>
-              onEditMarkerByModal({ name: labelName, iconIndex: labelIcon, key: id }, { x, y }),
-          })
-        : CreateLabel2D({
-            coordinates: { x, y },
-            text: labelName,
-            MapInstance,
-            hasRemove: false,
-            onClick: () => {
-              onEditMarkerByModal(
-                { name: labelName, iconIndex: labelIcon, key: id, id: id },
-                { x, y }
-              );
-            },
-          });
-    const addGraphic =
-      currentMapMode.value === '3D'
-        ? [pointGraphic, LabelGraphic]
-        : [pointGraphic, RectGraphic, LabelGraphic];
-    const graphicLayer = createGraphicLayer(addGraphic);
-    GraphicLayerId.push(id);
-    graphicLayer.isKey = id;
-    MapInstance?.Map.add(graphicLayer);
-    MapInstance?.MapView.goTo({ center: [x, y], zoom: 12 }).then(() => {});
-  };
+  }
 
-  const removeMarkerFromMap = (key, type) => {
-    const layers = MapInstance?.Map.layers.items;
-    if (layers && layers.length) {
-      layers.map((layer) => {
-        if (layer.isKey === key) {
-          MapInstance?.Map.remove(layer);
-          if (GraphicLayerId.length > 0) {
-            const index = GraphicLayerId.findIndex((d) => d === key);
-            index > -1 && GraphicLayerId.splice(index, 1);
-          }
-        }
-      });
+  function destroySession() {
+    session?.destroy();
+    session = null;
+  }
+
+  function startDraw() {
+    const kernel = props.kernel;
+    if (!kernel) return;
+    destroySession();
+    ensureDraftLayer();
+
+    session = kernel.createDrawSession(DrawType.POINT, { layerId: MARKER_DRAFT_LAYER_ID });
+    session.on('complete', onDrawComplete);
+    session.activate();
+    drawing.value = true;
+  }
+
+  function stopDraw() {
+    destroySession();
+    drawing.value = false;
+  }
+
+  function toggleDraw() {
+    if (drawing.value) {
+      stopDraw();
+      return;
     }
-  };
+    startDraw();
+  }
 
-  //点击弹框的更新或保存按钮操作
-  const onModalSave = (props) => {
-    destroyEditModal();
-    const { name, iconIndex, coordinates } = props;
-    const idKey = props?.id || props?.key;
-    const markData = {
-      id: idKey,
-      labelName: name,
-      labelIcon: iconIndex,
-      labelPoints: JSON.stringify(coordinates),
+  /** 放置一个标记后立刻重建会话：旧会话持有的是已经换掉的草图 source */
+  function onDrawComplete(payload) {
+    const coordinates = payload?.geometry?.coordinates;
+    if (!Array.isArray(coordinates) || coordinates.length !== 2) return;
+
+    const marker = {
+      id: createMarkerId(),
+      name: `标记 ${markers.value.length + 1}`,
+      lonLat: [coordinates[0], coordinates[1]],
+      color: pickMarkerColor(markers.value.length),
     };
-    SignAttributes?.onSave(markData)
-      .then((res) => {
-        if (res?.success && res?.code === 200) {
-          const newData = {
-            ...res?.data,
-            labelPoints: coordinates,
-          };
-          if (!idKey) {
-            onAddOrMoveMarkHandle(newData, true);
-          } else {
-            removeMarkerFromMap(idKey);
-            setTimeout(() => {
-              onAddOrMoveMarkHandle(newData, true);
-            }, 100);
-          }
-          onQueyList();
-        } else {
-          ElMessage.error(res?.message || '操作失败');
-        }
-      })
-      .catch(() => {});
-  };
 
-  //更新地图上的标记点
-  const upDateMarkerOnMap = (data) => {
-    removeMarkerFromMap(data?.id);
-  };
+    markers.value = [...markers.value, marker];
+    persist();
+    syncLayer();
+    startDraw();
+    openEditor(marker);
+    emits('complete', marker);
+  }
 
-  //地图弹框出来编辑标记内容
-  const onEditMarkerByModal = (data, coordinates) => {
-    const idKey = data?.id || data?.key;
-    const oldIdKey = editPointModalData?.value?.id || editPointModalData?.value?.key;
-    if (idKey === oldIdKey) return;
-    if (!pointEditTooltip)
-      pointEditTooltip = MapInstance?.createTooltip({
-        className: 'point-edit-tooltip',
-        autoClose: true,
-        minusNumber: 6,
-        closeCallBack: () => destroyEditModal(),
-      });
-    const { x, y } = coordinates;
-    const screenPoint = GetScreenPoint({ longitude: x, latitude: y }, MapInstance);
-    const pointData = {
-      ...data,
-      coordinates,
-      screenPoint,
-    };
-    editPointModalData.value = { ...pointData };
-    // <PointEdit
-    //         data={pointData}
-    //         onSave={(data: any) => { onModalSave(data) }}
-    //         onRemove={(data: any, type: number) => { onRemoveMarkHandle(data, type) }}
-    //     />
-    pointEditTooltip.show(
-      screenPoint,
-      h(PointEdit, { data: pointData, onSave: onModalSave, onRemove: onRemoveMarkHandle }),
-      false
+  function persist() {
+    saveMarkers(props.storageKey, markers.value);
+    emits('change', markers.value);
+  }
+
+  function openEditor(marker) {
+    editing.value = { ...marker };
+    nextTick(() => {
+      syncPopupPosition();
+      nameInputRef.value?.focus();
+      nameInputRef.value?.select?.();
+    });
+  }
+
+  function editMarker(marker) {
+    openEditor(marker);
+  }
+
+  function saveEditing() {
+    const current = editing.value;
+    if (!current) return;
+    markers.value = markers.value.map((marker) =>
+      marker.id === current.id
+        ? { ...marker, name: current.name || marker.name }
+        : marker
     );
-  };
+    persist();
+    syncLayer();
+    editing.value = null;
+  }
 
-  // 销毁编辑框
-  const destroyEditModal = () => {
-    if (pointEditTooltip) {
-      pointEditTooltip.destroy();
-      pointEditTooltip = null;
+  function cancelEditing() {
+    editing.value = null;
+  }
+
+  /** 气泡跟随要素：把经纬度换算成屏幕像素，再交给 CSS 定位 */
+  function syncPopupPosition() {
+    const kernel = props.kernel;
+    if (!editing.value || !kernel?.lonLatToScreen) {
+      popup.visible = false;
+      return;
     }
-    editPointModalData.value = undefined;
-  };
-
-  const getDisTopOffset = () => {
-    // 获取元素
-    const element = document.getElementById('ArcgisToolWarp');
-    // 获取元素的边界信息
-    const rect = element.getBoundingClientRect();
-    // 计算元素与浏览器上边的距离
-    disTop.value = rect.top + window.scrollY;
-  };
-
-  const onDestroyMapviewEvent = () => {
-    if (MapDragEvent) {
-      MapDragEvent?.remove();
-      MapDragEvent = null;
+    const pixel = kernel.lonLatToScreen(editing.value.lonLat);
+    if (!pixel) {
+      popup.visible = false;
+      return;
     }
-    if (MapResizeEvent) {
-      MapResizeEvent?.remove();
-      MapResizeEvent = null;
-    }
-    if (MapScaleEvent) {
-      MapScaleEvent?.remove();
-      MapScaleEvent = null;
-    }
-    if (MapCenterEvent) {
-      MapCenterEvent?.remove();
-      MapCenterEvent = null;
-    }
-  };
+    popup.left = Math.round(pixel[0]);
+    popup.top = Math.round(pixel[1]);
+    popup.visible = true;
+  }
 
-  const setEventHandle = () => {
-    // 监听地图拖动事件
-    MapDragEvent = MapInstance?.MapView.on('drag', () => {
-      updatePointTipPosition();
-    });
-    // 监听地图尺寸改变事件
-    MapResizeEvent = MapInstance?.MapView.on('resize', () => {
-      updatePointTipPosition();
-    });
-    // 监听地图缩放
-    MapScaleEvent = watchUtils.watch(MapInstance?.MapView, 'scale', () => {
-      updatePointTipPosition();
-    });
-    // 监听中心点变化
-    MapCenterEvent = watchUtils.watch(MapInstance?.MapView, 'center', () => {
-      updatePointTipPosition();
-    });
-  };
+  function locate(marker) {
+    props.kernel?.setCenter(marker.lonLat, Math.max(props.kernel.getZoom?.() ?? 0, 6));
+    emits('locate', marker);
+  }
 
-  const updatePointTipPosition = () => {
-    if (!pointEditTooltip || !editPointModalData.value) return;
-    const { x, y } = editPointModalData.value.coordinates;
-    const screenPoint = GetScreenPoint({ longitude: x, latitude: y }, MapInstance);
-    // <PointEdit
-    //         data={editPointModalData.value}
-    //         onSave={(data: any) => { onModalSave(data) }}
-    //         onRemove={(data: any, type: number) => { onRemoveMarkHandle(data, type) }}
-    //     />
-    pointEditTooltip.show(
-      screenPoint,
-      pointEditTooltip.show(
-        screenPoint,
-        h(PointEdit, {
-          data: editPointModalData?.value,
-          onSave: onModalSave,
-          onRemove: onRemoveMarkHandle,
-        }),
-        false
-      ),
-      false
-    );
-  };
+  function removeMarker(marker) {
+    markers.value = markers.value.filter((item) => item.id !== marker.id);
+    if (editing.value?.id === marker.id) editing.value = null;
+    persist();
+    syncLayer();
+  }
 
-  defineExpose({});
+  function clearAll() {
+    stopDraw();
+    markers.value = [];
+    editing.value = null;
+    persist();
+    syncLayer();
+  }
 
-  onMounted(() => {
-    getDisTopOffset();
-    onQueyList();
-    // handle logic when component is mounted
+  function openPanel() {
+    panelOpen.value = true;
+    syncLayer();
+  }
+
+  function closePanel() {
+    stopDraw();
+    editing.value = null;
+    panelOpen.value = false;
+  }
+
+  /** 内核可能后置注入：绑定标记图层与视图变化 */
+  function bindKernel(kernel) {
+    offViewChange?.();
+    offViewChange = null;
+    stopDraw();
+
+    if (!kernel?.on) return;
+    syncLayer();
+    offViewChange = kernel.on(KernelEvent.VIEW_CHANGE, syncPopupPosition);
+  }
+
+  watch(() => props.kernel, bindKernel, { immediate: true });
+
+  onBeforeUnmount(() => {
+    destroySession();
+    offViewChange?.();
+    offViewChange = null;
   });
 
-  onUnmounted(() => {
-    onDestroyMapviewEvent();
-  });
+  defineExpose({ clearAll, markers });
 </script>
 
-<style lang="less" scoped>
-  @import './index.less';
+<style scoped>
+  .map-sign {
+    position: absolute;
+    inset: 0;
+    /* 只有面板与气泡接收事件，避免整层挡住地图交互；
+       层级高于其他挂件，工具面板打开时不被压住 */
+    pointer-events: none;
+    z-index: 12;
+  }
+
+  .is-top-left {
+    top: 16px;
+    left: 16px;
+  }
+
+  .is-top-right {
+    top: 16px;
+    right: 16px;
+  }
+
+  .is-bottom-left {
+    bottom: 16px;
+    left: 16px;
+  }
+
+  .is-bottom-right {
+    bottom: 16px;
+    right: 16px;
+  }
+
+  .sign-trigger,
+  .sign-panel {
+    position: absolute;
+    pointer-events: auto;
+  }
+
+  .sign-trigger {
+    padding: 6px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .sign-panel {
+    width: min(236px, calc(100vw - 32px));
+    max-height: 60%;
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+  }
+
+  .sign-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .sign-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  .icon-btn {
+    padding: 0 2px;
+    border: none;
+    background: transparent;
+    font-size: 15px;
+    line-height: 1;
+    color: #94a3b8;
+    cursor: pointer;
+  }
+
+  .sign-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .sign-btn {
+    flex: 1 1 0;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+  }
+
+  .sign-btn:hover:not(:disabled) {
+    background: #f1f5f9;
+  }
+
+  .sign-btn:disabled {
+    color: #cbd5e1;
+    cursor: not-allowed;
+  }
+
+  .sign-btn.primary {
+    border-color: #38bdf8;
+    background: #f0f9ff;
+    color: #0369a1;
+  }
+
+  .sign-btn.primary.is-active {
+    border-color: #0ea5e9;
+    background: #0ea5e9;
+    color: #ffffff;
+  }
+
+  .sign-hint {
+    margin: 8px 0 0;
+    font-size: 11px;
+    line-height: 16px;
+    color: #94a3b8;
+  }
+
+  .sign-list {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+  }
+
+  .sign-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 0;
+    border-top: 1px solid #f1f5f9;
+  }
+
+  .sign-item.is-active {
+    background: #f0f9ff;
+  }
+
+  .dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .item-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .name {
+    overflow: hidden;
+    font-size: 12px;
+    color: #334155;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .coord {
+    font-size: 10px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .link {
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-size: 11px;
+    color: #0284c7;
+    cursor: pointer;
+  }
+
+  .link.danger {
+    color: #dc2626;
+  }
+
+  .sign-popup {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 176px;
+    padding: 8px;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+    /* 气泡底边落在标记点上方 */
+    transform: translate(-50%, calc(-100% - 12px));
+    pointer-events: auto;
+  }
+
+  .sign-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 12px;
+    color: #0f172a;
+    outline: none;
+  }
+
+  .sign-input:focus {
+    border-color: #38bdf8;
+  }
+
+  .popup-actions {
+    display: flex;
+    gap: 6px;
+  }
 </style>

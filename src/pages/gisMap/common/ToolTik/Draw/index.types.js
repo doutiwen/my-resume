@@ -1,37 +1,21 @@
-export const PolygonStyle = {
-    DEFAULT: 'default',
-    HOLLOW: 'hollow',
-    FILL: 'fill',
-};
-
-export const PolylineStyle = {
-    DEFAULT: 'default',
-    DASHED: 'dashed',
-};
-
-export const SymbolStyle = {
-    POLYGON: 'polygon',
-    POLYLINE: 'polyline',
-    POINT: 'point',
-};
-
+/**
+ * 绘制工具类型
+ * 与内核契约 DrawType 保持一致：OL 的 Draw 交互原生支持这几种几何，
+ * 因此不再需要像旧版那样为每种几何各写一个类
+ */
 export const ToolCode = {
-    SELECT: 'select',
-    POINT: 'point',
-    LINE: 'line',
-    POLYGON: 'polygon',
-    CIRCLE: 'circle',
-    RECTANGLE: 'rectangle',
-    ARROW: 'arrow',
-    TEXT: 'text',
-    DELETE: 'delete',
-    CLEAR: 'clear',
+  POINT: 'Point',
+  LINE: 'LineString',
+  POLYGON: 'Polygon',
+  CIRCLE: 'Circle',
+  RECTANGLE: 'Rectangle',
 };
 
-export const DrawActionType = {
-    POINT: 'point',
-    LINE: 'polyline',
-    POLYGON: 'polygon',
-    CIRCLE: 'circle',
-    RECTANGLE: 'rectangle',
-};
+/** 工具栏展示顺序与文案 */
+export const DRAW_TOOLS = [
+  { code: ToolCode.POINT, label: '点' },
+  { code: ToolCode.LINE, label: '线' },
+  { code: ToolCode.POLYGON, label: '面' },
+  { code: ToolCode.CIRCLE, label: '圆' },
+  { code: ToolCode.RECTANGLE, label: '矩形' },
+];

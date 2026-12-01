@@ -125,9 +125,8 @@ export const PLANETS = [
     themeColor: '#d8b98b',
     textures: { surface: 'jupiter' },
     description: '太阳系最大的行星，气态巨行星，大红斑是持续数百年的巨型风暴。',
-    // 预留：GIS 地图页目前仍是半成品（缺少 @/components/export），修好后把这里改成
-    // page: { path: '/gisMap', title: 'GIS 地图', desc: 'ArcGIS 地图与图层交互' }
-    page: null,
+    // GIS 地图页：OpenLayers 内核 + 挂件 + 工具 + 零依赖空间分析引擎
+    page: { path: '/gisMap', title: 'GIS 地图', desc: '空间分析与地图交互' },
   },
   {
     id: 'saturn',

@@ -105,13 +105,25 @@ export default defineConfig(({ command, mode }) => {
       chunkSizeWarningLimit: 1500, // 增大 chunk 警告限制
       rollupOptions: {
         output: {
+          // 只按 node_modules 下的包路径归类。
+          // 原来用 id.includes('vue') 会把 SFC 虚拟模块（xxx.vue?vue&type=script）
+          // 也判成 vue 依赖，导致所有页面被打进同一个巨型 chunk。
           manualChunks(id) {
-            if (id.includes('vue') || id.includes('vue-router') || id.includes('pinia')) {
+            const normalized = id.replace(/\\/g, '/');
+            if (!normalized.includes('/node_modules/')) return undefined;
+
+            if (
+              normalized.includes('/node_modules/vue/') ||
+              normalized.includes('/node_modules/@vue/') ||
+              normalized.includes('/node_modules/vue-router/') ||
+              normalized.includes('/node_modules/pinia/')
+            ) {
               return 'vue-vendor';
             }
-            if (id.includes('element-plus')) {
-              return 'ui-vendor';
-            }
+            if (normalized.includes('/node_modules/element-plus/')) return 'ui-vendor';
+            // OpenLayers 体积较大且只被地图页使用，单独成块便于缓存与按需加载
+            if (normalized.includes('/node_modules/ol/')) return 'ol-vendor';
+            return undefined;
           },
           chunkFileNames: 'assets/chunk/[hash]_[name].js',
           assetFileNames: (assetInfo) => {

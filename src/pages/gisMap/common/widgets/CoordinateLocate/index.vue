@@ -1,624 +1,381 @@
 <template>
-  <div>
-    <span class="tool-item widgets-location" :style="style" @click="onLocateHandle">
-      <com-icon name="gongju_zuobiaodingwei" v-if="!slots.icon" />
-      <slot name="icon" v-if="slots.icon"></slot>
-      <div class="tool-name" v-if="!slots.title">{{ title }}</div>
-      <slot name="title" v-if="slots.title"></slot>
-    </span>
+  <div class="coordinate-locate">
+    <button type="button" class="trigger" :style="style" @click="toggle">
+      <slot name="icon">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <path
+            d="M12 2v3M12 19v3M2 12h3M19 12h3"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
+      </slot>
+      <span class="trigger-name">{{ title }}</span>
+    </button>
 
-    <div v-if="activeStatus" :class="['coordinateWrap', { minOffsetWrap: !expandStatus }]">
-      <div class="topHeader">
-        <span>坐标定位</span>
-        <el-button type="text" @click="onTypeChange">
-          {{ coordinateType ? '度数' : '度分秒' }}
-          <el-icon><Switch /></el-icon>
-        </el-button>
-        <div class="closeIcon">
-          <el-icon @click="activeStatus = false"><CircleClose /></el-icon>
-        </div>
-      </div>
-      <div class="coordinateContent">
-        <div class="coordinateItem">
-          <span class="itemLabel">经度：</span>
-          <div class="itemValue">
-            <div class="longWarp" v-if="coordinateType">
-              <el-input
-                v-model="longD.d"
-                maxLength="3"
-                @change="
-                  (e) => {
-                    onLongDChange('d', e?.target?.value);
-                  }
-                "
-              />
-              °
-              <el-input
-                v-model="longD.m"
-                maxLength="2"
-                @change="
-                  (e) => {
-                    onLongDChange('m', e?.target?.value);
-                  }
-                "
-              />
-              '
-              <el-input
-                v-model="longD.s"
-                class="sCol"
-                maxLength="10"
-                @change="
-                  (e) => {
-                    onLongDChange('s', e?.target?.value);
-                  }
-                "
-              />
-              "
-            </div>
-            <el-input
-              v-if="!coordinateType"
-              v-model="longitude"
-              :placeholder="'例如' + ExamplePoint[PLATFORM]?.lon"
-              @change="
-                (e) => {
-                  valueChange('lon', e?.target?.value);
-                }
-              "
-            />
+    <div v-if="active" :class="['panel', { 'is-compact': !expandStatus }]">
+      <header class="panel-head">
+        <span class="panel-title">坐标定位</span>
+        <button type="button" class="text-btn" @click="switchMode">
+          {{ mode === 'decimal' ? '度分秒' : '度数' }}
+        </button>
+        <button type="button" class="close-btn" title="关闭" @click="close">×</button>
+      </header>
+
+      <div class="panel-body">
+        <div class="field">
+          <span class="field-label">经度</span>
+          <input
+            v-if="mode === 'decimal'"
+            v-model="longitude"
+            class="input"
+            placeholder="例如 100.26648"
+          />
+          <div v-else class="dms-row">
+            <input v-model="longD.degree" class="input dms" maxlength="4" />
+            <span class="unit">°</span>
+            <input v-model="longD.minute" class="input dms" maxlength="2" />
+            <span class="unit">'</span>
+            <input v-model="longD.second" class="input dms wide" maxlength="6" />
+            <span class="unit">"</span>
           </div>
         </div>
-        <div class="coordinateItem">
-          <span class="itemLabel">纬度：</span>
-          <div class="itemValue">
-            <div v-if="coordinateType" class="latWrap">
-              <el-input
-                v-model="latD.d"
-                maxLength="3"
-                @change="
-                  (e) => {
-                    onLatDChange('d', e.target.value);
-                  }
-                "
-              />
-              °
-              <el-input
-                v-model="latD.m"
-                maxLength="2"
-                @change="
-                  (e) => {
-                    onLatDChange('m', e.target.value);
-                  }
-                "
-              />
-              '
-              <el-input
-                v-model="latD.s"
-                maxLength="10"
-                class="sCol"
-                @change="
-                  (e) => {
-                    onLatDChange('s', e.target.value);
-                  }
-                "
-              />
-              "
-            </div>
-            <el-input
-              v-if="!coordinateType"
-              v-model="latitude"
-              maxLength="18"
-              :placeholder="'例如' + ExamplePoint[PLATFORM]?.lat"
-              @change="
-                (e) => {
-                  valueChange('lat', e?.target?.value);
-                }
-              "
-            />
+
+        <div class="field">
+          <span class="field-label">纬度</span>
+          <input
+            v-if="mode === 'decimal'"
+            v-model="latitude"
+            class="input"
+            placeholder="例如 25.609593"
+          />
+          <div v-else class="dms-row">
+            <input v-model="latD.degree" class="input dms" maxlength="4" />
+            <span class="unit">°</span>
+            <input v-model="latD.minute" class="input dms" maxlength="2" />
+            <span class="unit">'</span>
+            <input v-model="latD.second" class="input dms wide" maxlength="6" />
+            <span class="unit">"</span>
           </div>
         </div>
+
+        <p v-if="errorText" class="error">{{ errorText }}</p>
       </div>
-      <div class="bottomBtn">
-        <span v-if="errorText" class="errorText" title="">{{ errorText }}</span>
-        <!-- <el-button
-        :disabled="!longitude || !latitude"
-        @click="onSaveAsMarkerHandle"
-        >存为标记点</el-button
-      > -->
-        <el-button
-          type="primary"
-          :loading="loading"
-          :disabled="!longitude || !latitude"
-          @click="mapPointQuery"
-        >
-          确认
-        </el-button>
-      </div>
+
+      <footer class="panel-foot">
+        <button type="button" class="confirm" :disabled="!canConfirm" @click="confirm">确认</button>
+      </footer>
     </div>
   </div>
 </template>
 
 <script setup>
-  import { ref, toRefs, watch, useSlots, onMounted } from 'vue';
-  import { ConvertAngleToDegree, ConvertDegreeToAngle } from '@/utils';
-  import { CoordinateTransformNew } from '@/api/dataMap';
-  import { Graphic } from '@/components/ArcgisMap/modules';
-  import { GraphicsLayer } from '@/components/ArcgisMap/modules';
+  import { computed, reactive, ref, watch } from 'vue';
+  import { LayerGroupType, LayerKind } from '../../kernel/index.js';
+  import { dmsToDecimal, parseDms, toDms } from '../../analysis/geo/dms.js';
+
+  defineOptions({ name: 'com-widgets-coordinate-locate' });
+
+  const MARKER_LAYER_ID = 'locate:marker';
+  const DEFAULT_POINT = [100.26648, 25.609593];
 
   const props = defineProps({
+    /** 渲染内核实例 */
+    kernel: { type: Object, default: null },
     title: { type: String, default: '坐标定位' },
-    mapInstance: { type: Object, default: () => ({}) },
-    onLocate: { type: Function, default: null },
-    onSaveAsMarker: { type: Function, default: null },
-    expandStatus: { type: Boolean, default: false },
-  });
-  const slots = useSlots();
-  const { expandStatus } = toRefs(props);
-  const { mapInstance, onLocate, onSaveAsMarker } = props;
-
-  const emits = defineEmits(['update:expandStatus']);
-
-  defineOptions({
-    name: 'com-measure-location',
+    /** 工具栏是否展开，收起时面板需要贴边显示 */
+    expandStatus: { type: Boolean, default: true },
+    /** 默认填充的经纬度 */
+    defaultPoint: { type: Array, default: () => [100.26648, 25.609593] },
+    style: { type: Object, default: () => ({}) },
   });
 
-  const ExamplePoint = {
-    YN: {
-      lon: 100.26648,
-      lat: 25.609593,
-    },
-    DL: {
-      lon: 100.26648,
-      lat: 25.609593,
-    },
-    BN: {
-      lon: 100.55579,
-      lat: 22.12581,
-    },
-    DQ: {
-      lon: 99.038134,
-      lat: 28.257485,
-    },
-  };
+  const emits = defineEmits(['locate', 'close']);
 
-  let LocateGraphic;
-  const PLATFORM = 'YN';
-  // State management using Vue's ref
-  const activeStatus = ref(false);
-  const loading = ref(false);
-  const longitude = ref(ExamplePoint[PLATFORM]?.lon);
-  const latitude = ref(ExamplePoint[PLATFORM]?.lat);
-
-  const coordinateType = ref(false);
-  const longD = ref({ d: 0, m: 0, s: 0 });
-  const latD = ref({ d: 0, m: 0, s: 0 });
+  const active = ref(false);
+  /** decimal：十进制度；dms：度分秒 */
+  const mode = ref('decimal');
   const errorText = ref('');
-  const currentMapMode = ref(mapInstance?.config?.mapMode || '2D');
 
-  // Watchers and lifecycle hooks
-  watch(activeStatus, (newVal) => {
-    if (newVal) {
-      longitude.value = ExamplePoint[PLATFORM]?.lon;
-      latitude.value = ExamplePoint[PLATFORM]?.lat;
-    } else {
-      removeGraphic();
-    }
+  const longitude = ref(String(props.defaultPoint?.[0] ?? DEFAULT_POINT[0]));
+  const latitude = ref(String(props.defaultPoint?.[1] ?? DEFAULT_POINT[1]));
+
+  const longD = reactive({ degree: 0, minute: 0, second: 0 });
+  const latD = reactive({ degree: 0, minute: 0, second: 0 });
+
+  const canConfirm = computed(() => {
+    if (mode.value === 'decimal') return Boolean(longitude.value && latitude.value);
+    return true;
   });
 
-  const onLocateHandle = () => {
-    onLocate && onLocate();
-    activeStatus.value = !activeStatus.value;
-  };
-
-  const mapPointQuery = () => {
-    let x = coordinateType.value
-      ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-      : longitude.value;
-    let y = coordinateType.value
-      ? `${latD.value.d}°${latD.value.m}'${latD.value.s}`
-      : latitude.value;
-    const errorMsg = checkCoordinatesValue(
-      coordinateType.value
-        ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-        : longitude.value,
-      coordinateType.value ? `${latD.value.d}°${latD.value.m}'${latD.value.s}` : latitude.value
-    );
-
-    let newMsg = '';
-    if (errorMsg?.length) {
-      if (errorMsg === '坐标点不符合经纬度标准范围.') {
-        errorText.value = errorMsg;
-        removeGraphic(true);
-        return;
-      }
-
-      const latitudeDegreeValue = ConvertAngleToDegree(
-        coordinateType.value ? `${latD.value.d}°${latD.value.m}'${latD.value.s}"` : latitude.value
-      );
-      const longitudeDegreeValue = ConvertAngleToDegree(
-        coordinateType.value
-          ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-          : longitude.value
-      );
-      if (isNaN(latitudeDegreeValue)) {
-        newMsg = '经度坐标点格式不正确.';
-      }
-      if (isNaN(longitudeDegreeValue)) {
-        newMsg = '纬度坐标点格式不正确.';
-      }
-      newMsg = checkCoordinatesValue(longitudeDegreeValue, latitudeDegreeValue);
-      if (newMsg?.length) {
-        errorText.value = newMsg;
-        removeGraphic(true);
-        return;
-      }
-      x = longitudeDegreeValue;
-      y = latitudeDegreeValue;
+  /** 当前输入换算成十进制度 */
+  function readDecimal() {
+    if (mode.value === 'decimal') {
+      return [parseDms(longitude.value), parseDms(latitude.value)];
     }
-    const isNotLongitudeAndLatitude = Number(x) > 180 || Number(y) > 90;
-    if (isNotLongitudeAndLatitude) {
-      const geometryParams = { geometry: `MULTIPOINT(${x} ${y})` };
-      projectedCoordinateConvertGeo(geometryParams).then((res) => {
-        const { success, data, msg } = res;
-        if (success) {
-          addGraphicToMap(data.coordinates[0]);
-        } else {
-          errorText.value = msg;
-          removeGraphic(true);
-        }
-      });
+    return [dmsToDecimal(longD), dmsToDecimal(latD)];
+  }
+
+  /** 输出时去掉多余的尾零 */
+  function formatDecimal(value) {
+    if (!Number.isFinite(value)) return '';
+    return String(Number(value.toFixed(6)));
+  }
+
+  /** 坐标合法性校验 */
+  function validate(lon, lat) {
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return '坐标格式不正确';
+    if (Math.abs(lon) > 180) return '经度超出 ±180° 范围';
+    if (Math.abs(lat) > 90) return '纬度超出 ±90° 范围';
+    return '';
+  }
+
+  /** 用点图层做定位标记，不依赖图片资源 */
+  function addMarker(lonLat) {
+    const kernel = props.kernel;
+    if (!kernel) return;
+
+    kernel.removeLayer(MARKER_LAYER_ID);
+    kernel.addLayer({
+      id: MARKER_LAYER_ID,
+      kind: LayerKind.VECTOR,
+      groupType: LayerGroupType.TOP,
+      zIndex: 400,
+      features: [
+        { id: 'marker', geometry: { type: 'Point', coordinates: lonLat }, properties: {} },
+      ],
+      style: { pointColor: '#ef4444', pointRadius: 7, pointStrokeColor: '#ffffff' },
+    });
+
+    kernel.setCenter?.(lonLat, 12);
+  }
+
+  function removeMarker() {
+    props.kernel?.removeLayer(MARKER_LAYER_ID);
+  }
+
+  function toggle() {
+    active.value = !active.value;
+    if (!active.value) {
+      removeMarker();
+      emits('close');
+    }
+  }
+
+  function close() {
+    active.value = false;
+    removeMarker();
+    errorText.value = '';
+    emits('close');
+  }
+
+  /** 在十进制与度分秒之间转换，保留已有输入 */
+  function switchMode() {
+    if (mode.value === 'decimal') {
+      Object.assign(longD, toDms(parseDms(longitude.value)));
+      Object.assign(latD, toDms(parseDms(latitude.value)));
+      mode.value = 'dms';
     } else {
-      addGraphicToMap([Number(x), Number(y)]);
+      longitude.value = formatDecimal(dmsToDecimal(longD));
+      latitude.value = formatDecimal(dmsToDecimal(latD));
+      mode.value = 'decimal';
     }
-  };
+    errorText.value = '';
+  }
 
-  const onSaveAsMarkerHandle = () => {
-    let x = coordinateType.value
-      ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-      : longitude.value;
-    let y = coordinateType.value
-      ? `${latD.value.d}°${latD.value.m}'${latD.value.s}`
-      : latitude.value;
-    const errorMsg = checkCoordinatesValue(
-      coordinateType.value
-        ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-        : longitude.value,
-      coordinateType.value ? `${latD.value.d}°${latD.value.m}'${latD.value.s}` : latitude.value
-    );
-
-    let newMsg = '';
-    if (errorMsg?.length) {
-      if (errorMsg === '坐标点不符合经纬度标准范围.') {
-        errorText.value = errorMsg;
-        removeGraphic(true);
-        return;
-      }
-
-      const latitudeDegreeValue = ConvertAngleToDegree(
-        coordinateType.value ? `${latD.value.d}°${latD.value.m}'${latD.value.s}"` : latitude.value
-      );
-      const longitudeDegreeValue = ConvertAngleToDegree(
-        coordinateType.value
-          ? `${longD.value.d}°${longD.value.m}'${longD.value.s}"`
-          : longitude.value
-      );
-      if (isNaN(latitudeDegreeValue)) {
-        newMsg = '经度坐标点格式不正确.';
-      }
-      if (isNaN(longitudeDegreeValue)) {
-        newMsg = '纬度坐标点格式不正确.';
-      }
-      newMsg = checkCoordinatesValue(longitudeDegreeValue, latitudeDegreeValue);
-      if (newMsg?.length) {
-        errorText.value = newMsg;
-        removeGraphic(true);
-        return;
-      }
-      x = longitudeDegreeValue;
-      y = latitudeDegreeValue;
+  function confirm() {
+    const [lon, lat] = readDecimal();
+    const message = validate(lon, lat);
+    if (message) {
+      errorText.value = message;
+      removeMarker();
+      return;
     }
-    const isNotLongitudeAndLatitude = Number(x) > 180 || Number(y) > 90;
-    if (isNotLongitudeAndLatitude) {
-      const geometryParams = { geometry: `MULTIPOINT(${x} ${y})` };
-      projectedCoordinateConvertGeo(geometryParams).then((res) => {
-        const { success, data, msg } = res;
-        if (success) {
-          onSaveAsMarker && onSaveAsMarker(data.coordinates[0][0], data.coordinates[0][1]);
-        } else {
-          errorText.value = msg;
-          removeGraphic(true);
-        }
-      });
-    } else {
-      onSaveAsMarker && onSaveAsMarker(Number(x), Number(y));
-    }
-  };
 
-  /**
-   * @Title: 检查坐标值是否符合规则
-   * @Author: DuXueSong
-   * @Date: 2022/12/30
-   */
-  const checkCoordinatesValue = (lon, lat) => {
-    let msg = '';
-    if (isNaN(Number(lon)) || isNaN(Number(lat))) {
-      msg = '坐标点格式不正确.';
-      return msg;
-    }
-    if (Number(lon) === Number(lat)) {
-      msg = '经度或纬度的坐标点不正确.';
-      return msg;
-    }
-    const x = Math.abs(Number(lon));
-    const y = Math.abs(Number(lat));
-    const xIndex = x >= 180 ? (x < 1000 ? -1 : x.toString().indexOf('.')) : 0;
-    const yIndex = y >= 90 ? (y < 1000 ? -1 : y.toString().indexOf('.')) : 0;
-    if (xIndex === -1 || yIndex === -1) {
-      msg = '坐标点不符合经纬度标准范围.';
-      return msg;
-    }
-    return msg;
-  };
+    errorText.value = '';
+    addMarker([lon, lat]);
+    emits('locate', [lon, lat]);
+  }
 
-  /**
-   * @Title: 投影坐标转为地理坐标
-   * @Author: Leslie
-   * @Date: 2022/3/29
-   */
-  const projectedCoordinateConvertGeo = (geometryParams) => {
-    return new Promise((resolve) => {
-      CoordinateTransformNew(geometryParams)
-        .then((res) => {
-          const { code, success, message, data } = res;
-          if (code === 200 && success) {
-            const currentData = JSON.parse(data);
-            resolve({ success: true, data: currentData });
-          } else {
-            resolve({ success: false, msg: message });
-          }
-        })
-        .catch(() => {
-          resolve({ success: false, msg: '坐标点转换服务调用失败.' });
-        });
-    });
-  };
+  /** 供父组件（如工具栏）统一清理 */
+  function onClear() {
+    removeMarker();
+    errorText.value = '';
+  }
 
-  const addGraphicToMap = (currentPoint) => {
-    removeGraphic();
-    const point = currentPoint ? currentPoint : [Number(longitude), Number(latitude)];
-    const pointGraphic = new Graphic({
-      geometry:
-        currentMapMode === '2D'
-          ? {
-              type: 'multipoint',
-              points: point,
-              spatialReference: mapInstance?.MapView?.spatialReference,
-            }
-          : {
-              type: 'point',
-              x: point[0],
-              y: point[1],
-              spatialReference: mapInstance?.MapView?.spatialReference,
-            },
-      symbol: {
-        type: 'picture-marker',
-        url: `/images/point-marker/dw1.png`,
-        width: '18px',
-        height: '24px',
-      },
-    });
-    LocateGraphic = new GraphicsLayer({
-      graphics: [pointGraphic],
-      spatialReference: mapInstance?.MapView.spatialReference,
-      groupType: 'TopLayer',
-      isRegionQueryLayer: true,
-    });
-    mapInstance?.Map.add(LocateGraphic);
-    mapInstance?.MapView.goTo({
-      center: point,
-      scale: 10000,
-    });
-  };
+  // 内核重建后原有标记会随之失效，这里同步清掉内部引用
+  watch(
+    () => props.kernel,
+    () => removeMarker()
+  );
 
-  const removeGraphic = (isError) => {
-    if (LocateGraphic) {
-      mapInstance?.Map?.remove(LocateGraphic);
-    }
-    !isError && (errorText.value = undefined);
-  };
-
-  const valueChange = (key, value) => {
-    if (key === 'lon') {
-      longitude.value = value;
-      errorText.value = !value ? '请输入经度坐标' : undefined;
-    }
-    if (key === 'lat') {
-      latitude.value = value;
-      errorText.value = !value ? '请输入纬度坐标' : undefined;
-    }
-  };
-
-  const onLongDChange = (type, val) => {
-    const temp = { ...longD.value };
-    temp[type] = val ? Number(val) : undefined;
-    longD.value = temp;
-  };
-
-  const onLatDChange = (type, val) => {
-    const temp = { ...latD.value };
-    temp[type] = val ? Number(val) : undefined;
-    latD.value = temp;
-  };
-
-  const onTypeChange = () => {
-    coordinateType.value = !coordinateType.value;
-    if (!coordinateType.value) {
-      if (longD.value?.d && longD.value.m && longD.value.s) {
-        const temp = ConvertAngleToDegree(`${longD.value.d}°${longD.value.m}'${longD.value.s}"`);
-        longitude.value = temp;
-      }
-      if (latD.value?.d && latD.value.m && latD.value.s) {
-        const temp = ConvertAngleToDegree(`${latD.value.d}°${latD.value.m}'${latD.value.s}"`);
-        latitude.value = temp;
-      }
-    } else {
-      const longTemp = ConvertDegreeToAngle(longitude.value);
-      longD.value = {
-        d: longTemp.degree,
-        m: longTemp.minute,
-        s: longTemp.second,
-      };
-      const latTemp = ConvertDegreeToAngle(latitude.value);
-      latD.value = {
-        d: latTemp.degree,
-        m: latTemp.minute,
-        s: latTemp.second,
-      };
-    }
-  };
-
-  const onClear = () => {
-    if (activeStatus.value) {
-      activeStatus.value = false;
-    }
-  };
-
-  defineExpose({
-    onClear,
-  });
-
-  onMounted(() => {
-    // handle logic when component is mounted
-  });
+  defineExpose({ onClear, confirm, close });
 </script>
 
-<style lang="less" scoped>
-  @import '@/theme/colors.less';
-  .widgets-location {
+<style scoped>
+  .coordinate-locate {
     position: relative;
-    display: inline-flex;
-    cursor: pointer;
-    width: inherit;
-    align-items: center;
-    justify-content: center;
-    padding: 0 8px;
-    background-color: inherit;
-    .tool-name {
-      font-size: 14px;
-      margin-left: 6px;
-    }
+    display: inline-block;
   }
-  .locateContainer {
-    position: relative;
-  }
-  .toolItem {
-    height: 32px;
-    line-height: 32px;
-    padding: 0;
-    justify-content: center;
-    text-align: center;
-    cursor: pointer;
-    &:first-child {
-      margin-top: 4px;
-    }
-    &.unExpandItem {
-      .esri-icon,
-      .iconfont {
-        font-size: 14px;
-        margin-right: 0;
-      }
-    }
-    &.activeItem {
-      color: @main-color;
-    }
-    ::v-deep(.esri-icon, .iconfont) {
-      font-size: 14px;
-      margin-right: 6px;
-    }
-  }
-  .coordinateWrap {
-    position: absolute;
-    width: 286px;
-    height: auto;
-    background: white;
-    right: 110px;
-    top: 0;
-    padding-bottom: 10px;
-    &.minOffsetWrap {
-      right: 45px;
-    }
-    .topHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      height: 35px;
-      border-bottom: 1px solid #f5f5f5;
-      padding-left: 16px;
-      .switch {
-        margin-left: 60px;
-        margin-right: 16px;
-        cursor: pointer;
-      }
-      .closeIcon {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-        width: 36px;
-        height: 36px;
-        color: rgb(26, 102, 255);
-        background-color: rgba(26, 102, 255, 0.1);
-      }
-    }
-    .coordinateContent {
-      width: 100%;
-      padding: 8px 16px;
-      .coordinateItem {
-        display: flex;
-        position: relative;
-        width: 100%;
-        height: 46px;
-        align-items: center;
-        justify-content: space-between;
-        .itemValue {
-          width: calc(100% - 45px);
-          ::v-deep(.el-input__wrapper) {
-            background: #f5f5f5;
-            border: none;
-            box-shadow: none;
-          }
-          .longWarp,
-          .latWrap {
-            display: flex;
-            ::v-deep(.el-input__wrapper) {
-              flex: 1;
-            }
-            .sCol {
-              ::v-deep(.el-input__inner) {
-                color: #ff4d4f;
-              }
-            }
-          }
-        }
-      }
-    }
-    .bottomBtn {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 0px 16px 16px 16px;
 
-      .errorText {
-        margin-right: 16px;
-        color: #ff4d4f;
-        font-size: 12px;
-        overflow: hidden;
-        -webkit-line-clamp: 2;
-        text-overflow: ellipsis;
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-      }
-    }
+  .trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .trigger:hover {
+    background: #f1f5f9;
+  }
+
+  .panel {
+    position: absolute;
+    top: 40px;
+    right: 0;
+    z-index: 20;
+    width: 236px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+  }
+
+  .panel.is-compact {
+    top: 36px;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #f5f6f7;
+    border-radius: 10px 10px 0 0;
+  }
+
+  .panel-title {
+    flex: 1 1 auto;
+    font-size: 12px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  .text-btn {
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-size: 11px;
+    color: #047857;
+    cursor: pointer;
+  }
+
+  .close-btn {
+    padding: 0 2px;
+    border: none;
+    background: transparent;
+    font-size: 14px;
+    line-height: 1;
+    color: #94a3b8;
+    cursor: pointer;
+  }
+
+  .close-btn:hover {
+    color: #475569;
+  }
+
+  .panel-body {
+    padding: 10px;
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .field + .field {
+    margin-top: 8px;
+  }
+
+  .field-label {
+    flex: 0 0 auto;
+    width: 28px;
+    font-size: 12px;
+    color: #475569;
+  }
+
+  .input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    padding: 4px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 12px;
+    color: #0f172a;
+    outline: none;
+  }
+
+  .input:focus {
+    border-color: #0fdc78;
+  }
+
+  .dms-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 1 1 auto;
+  }
+
+  .input.dms {
+    width: 38px;
+    flex: 0 0 auto;
+    text-align: center;
+  }
+
+  .input.dms.wide {
+    width: 52px;
+  }
+
+  .unit {
+    font-size: 11px;
+    color: #94a3b8;
+  }
+
+  .error {
+    margin: 8px 0 0;
+    font-size: 11px;
+    color: #dc2626;
+  }
+
+  .panel-foot {
+    padding: 0 10px 10px;
+  }
+
+  .confirm {
+    width: 100%;
+    padding: 5px 0;
+    border: none;
+    border-radius: 6px;
+    background: #0fdc78;
+    font-size: 12px;
+    color: #004d26;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .confirm:disabled {
+    background: #e2e8f0;
+    color: #94a3b8;
+    cursor: not-allowed;
   }
 </style>

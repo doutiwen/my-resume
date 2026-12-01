@@ -1,107 +1,74 @@
 <template>
-    <div :class="['legendItem', isPrint && 'isPrint']">
-        <div class="layerName">{{ data.layerName }}</div>
-        <div class="list">
-            <div v-for="(item, index) in data.legend" :key="index" class="item">
-                <el-checkbox v-if="showCheck && item?.id && legendSelectedKeys?.includes(item?.id)" :model-value="true"
-                    :style="{ marginRight: '8px' }" @change="(e) => onHandleCheck(e, item)"></el-checkbox>
-                <el-checkbox v-if="showCheck && item?.id && !legendSelectedKeys?.includes(item?.id)"
-                    :model-value="false" :style="{ marginRight: '8px' }"
-                    @change="(e) => onHandleCheck(e, item)"></el-checkbox>
-                <!-- 根据 contentType 渲染不同的内容 -->
-                <div v-if="item.contentType === 'image/png'" class="itemImage"
-                    :style="{ width: item.width, height: item.height }">
-                    <img :src="`data:${item.contentType};base64,${item.imageData}`" />
-                </div>
-                <div v-else-if="item.contentType === 'color'" class="itemImage" :style="{
-        width: item.width,
-        height: item.height,
-        background: item.color,
-        borderRadius: item.borderRadius || '0',
-    }"></div>
-                <div v-else-if="item.contentType === 'svg'" class="itemImage">
-                    <svg viewBox="64 64 896 896" :width="item.width" :height="item.height" :fill="item.color">
-                        <path :d="item.path"></path>
-                    </svg>
-                </div>
-                <div v-else-if="item.contentType === 'picture-marker'" class="itemImage"
-                    :style="{ width: item.width, height: item.height }">
-                    <img :src="item.url" :style="{ width: item.width, height: item.height }" />
-                </div>
-
-                <span class="itemLabel">{{ item.label }}</span>
-            </div>
-        </div>
-    </div>
+  <div class="legend-item">
+    <span class="legend-swatch" :style="swatchStyle">
+      <img v-if="entry.imageUrl" :src="entry.imageUrl" alt="" />
+    </span>
+    <span class="legend-label" :title="entry.label">{{ entry.label }}</span>
+    <span v-if="entry.count !== undefined && entry.count !== null" class="legend-count">
+      {{ entry.count }}
+    </span>
+  </div>
 </template>
+
 <script setup>
-import { watch, toRefs, ref } from 'vue';
+  import { computed } from 'vue';
 
-const props = defineProps({
-    data: { type: Object, default: () => ({}) },
-    showCheck: { type: Boolean, default: false },
-    selectKeys: { type: Array, default: () => [] },
-    isPrint: { type: Boolean, default: false }
-});
+  defineOptions({ name: 'com-widgets-legend-item' });
 
-const emits = defineEmits(['onCheck']);
+  const props = defineProps({
+    /** 单个图例项：{ label, color?, imageUrl?, shape?, count? } */
+    entry: { type: Object, default: () => ({}) },
+  });
 
-const { data, selectKeys, isPrint } = toRefs(props)
-
-const onHandleCheck = (e, item) => {
-    emits('onCheck', e, item)
-}
-
-const legendSelectedKeys = ref(selectKeys.value);
-
-// 监听数据变化
-watch(
-    () => selectKeys?.value,
-    (newValue) => {
-        legendSelectedKeys.value = [...newValue]
-    },
-    { immediate: true }
-)
-
+  /** 色块既支持纯色，也支持图片符号（点状要素常见） */
+  const swatchStyle = computed(() => {
+    const entry = props.entry ?? {};
+    return {
+      borderRadius: entry.shape === 'circle' ? '50%' : '2px',
+      backgroundColor: entry.imageUrl ? 'transparent' : entry.color || '#cbd5e1',
+    };
+  });
 </script>
 
-<style lang="less" scoped>
-@import '@/theme/colors.less';
+<style scoped>
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: #334155;
+  }
 
-.legendItem {
-    .layerName {
-        font-weight: bold;
-        text-align: left;
-    }
+  .legend-swatch {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+  }
 
-    .list {
-        .item {
-            display: flex;
-            flex-direction: row;
-            align-items: center;
-            margin: 12px 0;
+  .legend-swatch img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
 
-            .itemImage {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                margin-right: 8px;
-                overflow: hidden;
+  .legend-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-                img {
-                    width: 100%;
-                }
-            }
-        }
-    }
-
-    &.isPrint {
-        .layerName {
-            color: black;
-            font-weight: 700;
-        }
-
-        .itemLabel {}
-    }
-}
+  .legend-count {
+    flex: 0 0 auto;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
 </style>

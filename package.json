@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build --mode=prod",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "process:geojson": "node scripts/process-geojson.js"
   },
   "dependencies": {
@@ -14,6 +16,7 @@
     "d3-geo": "^3.1.1",
     "echarts": "^6.0.0",
     "element-plus": "^2.1.10",
+    "ol": "^10.11.0",
     "pinia": "^3.0.4",
     "three": "^0.184.0",
     "vue": "^3.5.13",
@@ -36,6 +39,7 @@
     "vite": "^7.3.7",
     "vite-plugin-compression": "^0.5.1",
     "vite-plugin-pages": "^0.33.3",
-    "vite-plugin-vue-setup-extend": "^0.4.0"
+    "vite-plugin-vue-setup-extend": "^0.4.0",
+    "vitest": "^5.1.2"
   }
 }

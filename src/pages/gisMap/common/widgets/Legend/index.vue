@@ -1,311 +1,141 @@
 <template>
-  <div class="legendWrap">
-    <div
-      v-if="!show"
-      class="esri-widget--button esri-widget esri-interactive legendTagClass"
-      title="图例"
-      @click="toggleLegendVisible"
-    >
-      <el-icon><Aim /></el-icon>
-      <span class="esri-icon-font-fallback-text legendTagClass">图例</span>
-    </div>
-    <div v-else class="legendContent">
-      <div v-loading="loading">
-        <div class="legendTitle" @click="toggleLegendVisible">
-          <span class="legendTitleText">图例</span>
-          <el-icon class="legendCloseClass" @click="toggleLegendVisible"><CircleClose /></el-icon>
-        </div>
-        <div class="legendList" :style="{ maxHeight: `${clientRefHeight - 120}px`, ...style }">
-          <LegendItem
-            v-if="legendData.length > 0"
-            v-for="(data, index) in legendData"
-            :key="index"
-            :data="data"
-          ></LegendItem>
-          <div v-else class="emptyName">暂无数据</div>
+  <div class="map-legend">
+    <!-- 收起状态：只留一个入口按钮 -->
+    <button v-if="!open" type="button" class="legend-trigger" :style="style" @click="toggle">
+      {{ title }}
+    </button>
+
+    <section v-else class="legend-panel" :style="style">
+      <header class="legend-head">
+        <span class="legend-title">{{ title }}</span>
+        <button type="button" class="legend-close" title="收起" @click="toggle">×</button>
+      </header>
+
+      <div class="legend-body" :style="{ maxHeight: `${maxHeight}px` }">
+        <p v-if="isEmpty" class="legend-empty">暂无图例</p>
+
+        <div v-for="(group, index) in visibleGroups" :key="index" class="legend-group">
+          <p v-if="group.name" class="legend-group-name">{{ group.name }}</p>
+          <LegendItem v-for="(entry, entryIndex) in group.entries" :key="entryIndex" :entry="entry" />
         </div>
       </div>
-    </div>
+    </section>
   </div>
 </template>
 
 <script setup>
-  import { ref, toRaw, toRefs, watch, onMounted } from 'vue';
-  import { isArray, isEmpty } from 'lodash-es';
-  import { GetUniqKey } from '@/utils';
-  import { FindMetaData, FindMetaDataByServerId } from '@/api/dataMap';
-  import { FormatLegend, QueryTableLayerLegend } from './utils';
+  import { computed, ref, watch } from 'vue';
   import LegendItem from './LegendItem.vue';
 
+  defineOptions({ name: 'com-widgets-legend' });
+
   const props = defineProps({
-    mapInstance: { type: Object, default: () => ({}) },
-    collapse: { type: Boolean, default: false },
-    hideList: { type: Array, default: () => [] },
+    /**
+     * 图例分组：[{ name?: string, entries: [{ label, color?, imageUrl?, shape?, count? }] }]
+     * 数据由调用方提供，组件不关心它来自分级设色还是服务端返回
+     */
+    groups: { type: Array, default: () => [] },
+    title: { type: String, default: '图例' },
+    defaultOpen: { type: Boolean, default: true },
+    maxHeight: { type: Number, default: 320 },
     style: { type: Object, default: () => ({}) },
-    updateStatus: { type: Boolean, default: false },
   });
 
-  const { mapInstance } = props;
-  const { collapse, hideList, style, updateStatus } = toRefs(props);
-  const show = ref(true);
-  const loading = ref(false);
-  const clientRefHeight = ref();
-  const legendData = ref([]);
-  const LoadingRef = ref(false);
-  const ShowRef = ref(false);
-  ShowRef.value = show.value;
-  const emits = defineEmits(['update:expandStatus']);
+  const emits = defineEmits(['toggle']);
 
-  defineOptions({
-    name: 'com-widgets-legend',
-  });
-
-  let MapViewClickHandle = null;
-  // State management using Vue's ref
-  const activeStatus = ref(false);
-  const position = ref({});
-  const errorText = ref('');
-  // const mapType = ref(mapInstance?.MapView?.type || '2D');
-
-  // Watchers and lifecycle hooks
-  watch(activeStatus, (newVal) => {
-    if (newVal) {
-      MapViewClickHandle = mapInstance.value?.MapView?.on('click', (event) => {
-        const {
-          mapPoint: { longitude, latitude, z },
-        } = event;
-        position.value = { longitude, latitude, height: z };
-      });
-    } else {
-      position.value = {};
-      if (MapViewClickHandle) {
-        MapViewClickHandle.remove();
-        MapViewClickHandle = null;
-      }
+  const open = ref(props.defaultOpen);
+  watch(
+    () => props.defaultOpen,
+    (value) => {
+      open.value = value;
     }
-  });
+  );
 
-  const useUpdateEffect = (effect, dependencies) => {
-    watch(
-      () => dependencies,
-      (deps) => {
-        effect(...deps);
-      },
-      { immediate: false }
-    );
-  };
+  /** 过滤掉空分组，避免出现只有标题没有内容的区块 */
+  const visibleGroups = computed(() => (props.groups ?? []).filter((group) => group?.entries?.length));
+  const isEmpty = computed(() => visibleGroups.value.length === 0);
 
-  useUpdateEffect(() => {
-    if (!!collapse === ShowRef.value && typeof collapse !== 'undefined') {
-      show.value = !collapse;
-    }
-  }, [collapse]);
-
-  useUpdateEffect(() => {
-    updateStatus && show && loadMapLegend();
-  }, [updateStatus]);
-
-  /**
-   * @Title: 加载图例
-   * @Author: leslie
-   * @Date: 2021/11/22
-   */
-  const loadMapLegend = () => {
-    if (LoadingRef.value || loading.value) return;
-    loading.value = true;
-    LoadingRef.value = true;
-    const { clientHeight } = mapInstance.MapView.container;
-    clientRefHeight.value = clientHeight;
-    const layersId = [];
-    const services = [];
-    const rendererLegend = [];
-    mapInstance.Map.allLayers.forEach((d) => {
-      if (d.legend && !isEmpty(d.legend)) {
-        rendererLegend.push(d.legend);
-      }
-    });
-    const effectLayers = mapInstance.Map.allLayers.filter(
-      (d) =>
-        (d.url &&
-          d.parent?.id !== 'basemap' &&
-          d?.groupType !== 'TopLayer' &&
-          d.visible &&
-          d.opacity) ||
-        (d?.isTableLayer && d.visible && d.opacity) ||
-        (d.type === 'web-tile' &&
-          d.parent?.id !== 'basemap' &&
-          d?.groupType !== 'TopLayer' &&
-          d.visible &&
-          d.opacity)
-    );
-    effectLayers.forEach((layer, index) => {
-      if (layer?.isTableLayer) {
-        layersId[index] = layer.id;
-        services.push(QueryTableLayerLegend(layer));
-      } else {
-        layersId[index] = layer.layerId;
-        if (layer?.useCode && layer.featureId) {
-          services.push(FindMetaData(layer.featureId));
-        } else if (!layer?.useCode && layer.serverId) {
-          services.push(FindMetaDataByServerId(layer.serverId));
-        } else {
-          // services.push(esriRequest(PLATFORM === 'YN' && MODE === 'PRO' ? `${layer.url}/legend?f=json&register_sign=${YZT_REGISTER_SIGN}` : `${layer.url}/legend?f=json`, { headers: { HiddenNoPermissionModal: true}} ))
-        }
-      }
-    });
-    Promise.allSettled(services)
-      .then((response) => {
-        const legendTemp = [];
-        response.forEach((res, index) => {
-          const { status, value } = res;
-          if (status === 'fulfilled') {
-            if (value.code === 200 && value.success) {
-              if (value.data?.serverFeature?.mapLegendConfig) {
-                const mapLegendConfig = JSON.parse(value?.data?.serverFeature?.mapLegendConfig);
-                if (isArray(mapLegendConfig)) {
-                  legendTemp.unshift(
-                    FormatLegend(mapLegendConfig?.[0]?.layers || mapLegendConfig?.[0])
-                  );
-                } else {
-                  legendTemp.unshift(FormatLegend(mapLegendConfig?.layers));
-                }
-              }
-            } else {
-              if (typeof layersId[index] === 'undefined') {
-                value.data?.layers && legendTemp.unshift(FormatLegend(value.data?.layers));
-              } else {
-                value.data?.layers &&
-                  legendTemp.unshift(
-                    FormatLegend(value.data?.layers.find((d) => d.layerId === layersId[index]))
-                  );
-              }
-            }
-          }
-        });
-        legendData.value = [...legendTemp.flat(), ...rendererLegend];
-        loading.value = false;
-        LoadingRef.value = false;
-      })
-      .catch((err) => {
-        legendData.value = [];
-        loading.value = false;
-        LoadingRef.value = false;
-      });
-  };
-
-  /**
-   * @Title: 切换图例显示状态
-   * @Author: leslie
-   * @Date: 2021/11/22
-   */
-  const toggleLegendVisible = () => {
-    const flag = !ShowRef.value;
-    show.value = flag;
-    mapInstance.LayerLegend?.updateCollapseStatus(!flag);
-    if (flag) {
-      loadMapLegend();
-      // 折叠图层控制器
-      if (mapInstance.LayerControl && !mapInstance.LayerControl.collapse) {
-        mapInstance.LayerControl.updateCollapseStatus(true);
-      }
-      if (mapInstance.LayerStatistics && !mapInstance.LayerStatistics.collapse) {
-        mapInstance.LayerStatistics.updateCollapseStatus(true);
-      }
-    }
-  };
-
-  onMounted(() => {
-    const mapChangeEvent = mapInstance.Map.allLayers.on('change', (event) => {
-      const effectLayers = [];
-      event.added.forEach((d) => {
-        if (d.groupType === 'DefaultLayer') {
-          effectLayers.push(d);
-        }
-      });
-      event.removed.forEach((d) => {
-        if (d.groupType === 'DefaultLayer') {
-          effectLayers.push(d);
-        }
-      });
-      if (effectLayers.length && ShowRef.value && !LoadingRef.value) {
-        setTimeout(() => {
-          loadMapLegend();
-        }, 0);
-      }
-    });
-    const mapChangeEvent1 = mapInstance.MapView.watch('updating', (status) => {
-      if (!status && ShowRef.value && !LoadingRef.value) {
-        setTimeout(() => {
-          const effectLayers = mapInstance.Map.allLayers.filter((d) => d.mapAbove);
-          if (effectLayers.length) {
-            loadMapLegend();
-          }
-        }, 0);
-      }
-    });
-    return () => {
-      mapChangeEvent.remove();
-      mapChangeEvent1.remove();
-    };
-  });
-
-  watch(hideList, (newVal) => {
-    loadMapLegend();
-  });
+  function toggle() {
+    open.value = !open.value;
+    emits('toggle', open.value);
+  }
 </script>
 
-<style lang="less" scoped>
-  @import '@/theme/colors.less';
+<style scoped>
+  .map-legend {
+    display: inline-block;
+  }
 
-  .legendWrap {
-    //box-shadow: 0px 4px 12px 2px rgba(0,0,0,0.04);
-    pointer-events: auto;
-    .legendContent {
-      width: 326px;
-      background: #fff;
-      overflow: hidden;
-      margin-left: 26px;
-      box-shadow: 0px 4px 12px 2px rgba(0, 0, 0, 0.04);
+  .legend-trigger {
+    padding: 6px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
 
-      &.isLoading {
-        padding: 32px 16px;
-      }
+  .legend-panel {
+    width: 188px;
+    border-radius: 10px;
+    background: #ffffff;
+    overflow: hidden;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  }
 
-      .legendTitle {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0 16px;
-        height: 40px;
-        background: #f5f6f7;
+  .legend-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: #f5f6f7;
+  }
 
-        .legendTitleText {
-          color: #222;
-          font-weight: bold;
-        }
-        ::v-deep(.esri-icon, .iconfont) {
-          cursor: pointer;
+  .legend-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #0f172a;
+  }
 
-          &:hover {
-            color: @red-color;
-          }
-        }
-      }
+  .legend-close {
+    padding: 0 2px;
+    border: none;
+    background: transparent;
+    font-size: 14px;
+    line-height: 1;
+    color: #94a3b8;
+    cursor: pointer;
+  }
 
-      .legendList {
-        max-height: 480px;
-        padding: 16px;
-        overflow-y: auto;
+  .legend-close:hover {
+    color: #475569;
+  }
 
-        .emptyName {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-size: 12px;
-          color: #666;
-        }
-      }
-    }
+  .legend-body {
+    padding: 10px 12px;
+    overflow-y: auto;
+  }
+
+  .legend-group + .legend-group {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #e2e8f0;
+  }
+
+  .legend-group-name {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+  }
+
+  .legend-empty {
+    margin: 0;
+    padding: 12px 0;
+    text-align: center;
+    font-size: 12px;
+    color: #94a3b8;
   }
 </style>
