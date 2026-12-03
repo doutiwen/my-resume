@@ -77,6 +77,14 @@ describe('generateRunnableHtml', () => {
     expect(html).not.toContain('"meta"');
     expect(html).toContain('__binding');
   });
+
+  it('内联表达式内核，导出页支持算术与函数', () => {
+    expect(html).toContain('function evaluate');
+    expect(html).toContain('function resolveTemplate');
+    expect(html).toContain('FUNCTIONS');
+    // 内联后不应残留 ESM 导出语法
+    expect(html).not.toContain('export function');
+  });
 });
 
 describe('generateVueSFC', () => {

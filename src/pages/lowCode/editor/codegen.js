@@ -1,6 +1,11 @@
 // 代码生成：把当前文档导出为可运行的 HTML（内联运行时）与 Vue 单文件组件
 import { cloneDocument } from '../core/tree';
 import { styleToCss } from '../core/style';
+// 以 raw 方式引入表达式内核，导出页内联同一套解析器，保证导出与编辑器行为一致
+import exprRaw from '../core/expression.js?raw';
+
+// 去掉 ESM 导出关键字后即可直接内联到导出的 IIFE 中
+const EXPRESSION_RUNTIME = String(exprRaw).replace(/^export\s+/gm, '');
 
 // 内联样式字符串：与画布使用同一套转换逻辑
 function styleString(style) {
@@ -97,26 +102,11 @@ function runtimeScript(docJson) {
   var STATUS = {};
   var ERRORS = {};
 
-  function lookup(scope, path) {
-    var keys = String(path || '').replace(/\\[(\\d+)\\]/g, '.$1').split('.');
-    var value = scope;
-    for (var i = 0; i < keys.length; i++) {
-      if (!keys[i]) continue;
-      if (value == null) return undefined;
-      value = value[keys[i]];
-    }
-    return value;
-  }
-
+  // 内联表达式内核：算术、函数调用、路径取值与编辑器完全一致
+${EXPRESSION_RUNTIME}
   // 整体是 {{ }} 时保留原始类型，否则做字符串插值
   function resolve(value, scope) {
-    if (typeof value !== 'string') return value;
-    var single = value.match(/^\\s*\\{\\{([\\s\\S]+?)\\}\\}\\s*$/);
-    if (single) return lookup(scope, single[1].trim());
-    return value.replace(/\\{\\{\\s*([\\s\\S]+?)\\s*\\}\\}/g, function (_, path) {
-      var found = lookup(scope, path.trim());
-      return found == null ? '' : String(found);
-    });
+    return resolveTemplate(value, scope);
   }
 
   function resolveObject(payload, scope) {

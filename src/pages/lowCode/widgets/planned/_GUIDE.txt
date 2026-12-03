@@ -1,0 +1,24 @@
+低代码组件 · 待开发提示词目录
+================================
+
+用途
+- 这里只放"提示词"，不放实现代码。每个子目录对应一个待开发组件，目录内仅保留 PROMPT.txt。
+- 后续按 PROMPT.txt 生成 manifest.js 与 index.vue，再把目录从 planned/ 移到 widgets/builtin/ 下。
+
+新增一个组件的最小步骤
+1. 在 widgets/builtin/<type>/ 下创建 manifest.js 与 index.vue。
+2. manifest 使用 defineManifest：type / title / group / propsSchema / defaultProps / defaultStyle / loader。
+3. 在 widgets/index.js 的 builtinProvider 中登记 type。
+4. 补一条最小回归用例（渲染 + 属性变更）。
+
+实现约定
+- type 统一 Lc 前缀，目录名用 kebab-case，与 type 对应（如 LcDataTable ↔ lc-data-table）。
+- 组件只通过 props 读取 node/data/ctx/mode，不直接订阅文档、不直接改 schema。
+- 交互只通过 props.onEvent('事件名') 上报，动作由内核解析。
+- 属性面板来自 propsSchema，控件使用 core/constants 里的 CONTROL / SECTION / GROUP。
+- 禁止访问 window / document 等宿主对象；数据一律走 data 或 ctx 的 state / sources。
+- 不引第三方依赖；确需引入（图表、地图、3D）时先在议题中确认体积与许可。
+
+文件说明
+- PROMPT.txt：组件目标、属性、事件、样式与约束，写给"实现者/AI"看，不是用户文档。
+- 3D 相关三个组件（lc-3d-stage / lc-3d-bars / lc-particle-container）目前只有方向，提示词只写大想法，等想清楚后再细化。

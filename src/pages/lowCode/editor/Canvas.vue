@@ -2,6 +2,7 @@
   <div
     ref="canvasRef"
     class="canvas"
+    data-tour="canvas"
     :class="{ 'canvas--preview': mode === 'preview' }"
     @dragover.prevent="onDragOver"
     @dragleave="onDragLeave"
@@ -13,7 +14,8 @@
     @mousemove="onMouseMove"
     @mouseleave="onMouseLeave"
     @wheel.ctrl.prevent="onWheel"
-    @scroll="refreshSelection"
+    @scroll="onCanvasScroll"
+    @contextmenu="openContextMenu"
   >
     <div class="canvas__inner" :style="{ zoom }">
       <!-- 用 key 强制在编辑/预览切换时重建，保证注入的 mode 生效 -->
@@ -33,6 +35,9 @@
     <div v-if="dropRect" class="canvas__box canvas__box--drop" :style="boxStyle(dropRect)" />
     <div v-if="dropLine" class="canvas__line" :style="lineStyle(dropLine)" />
 
+    <!-- 框选区域 -->
+    <div v-if="marquee" class="canvas__marquee" :style="boxStyle(marquee)" />
+
     <!-- 拖拽自由定位节点时的对齐辅助线 -->
     <div v-if="guide.x != null" class="canvas__guide canvas__guide--v" :style="{ left: `${guide.x}px` }" />
     <div v-if="guide.y != null" class="canvas__guide canvas__guide--h" :style="{ top: `${guide.y}px` }" />
@@ -42,6 +47,34 @@
       <span>{{ Math.round(zoom * 100) }}%</span>
       <button type="button" @click="setZoom(zoom + 0.1)">＋</button>
       <button type="button" @click="setZoom(1)">重置</button>
+    </div>
+
+    <!-- 右键菜单：固定在鼠标位置，避免被画布滚动裁剪 -->
+    <div
+      v-if="menu"
+      class="canvas__menu"
+      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+      @mousedown.stop
+      @contextmenu.prevent
+    >
+      <button type="button" :disabled="!menuEditable" @click="runMenu('copy')">
+        复制<em>Ctrl+C</em>
+      </button>
+      <button type="button" :disabled="!menuEditable" @click="runMenu('cut')">
+        剪切<em>Ctrl+X</em>
+      </button>
+      <button type="button" :disabled="!clipboard?.hasContent()" @click="runMenu('paste')">
+        粘贴<em>Ctrl+V</em>
+      </button>
+      <button type="button" :disabled="!menuEditable" @click="runMenu('delete')">
+        删除<em>Delete</em>
+      </button>
+      <button type="button" :disabled="!menuNode || menuIsRoot" @click="runMenu('toggleLock')">
+        {{ menuLocked ? '解锁' : '锁定' }}
+      </button>
+      <button type="button" :disabled="!menuEditable" @click="runMenu('hide')">隐藏</button>
+      <button type="button" :disabled="!menuCanMoveUp" @click="runMenu('moveUp')">上移</button>
+      <button type="button" :disabled="!menuCanMoveDown" @click="runMenu('moveDown')">下移</button>
     </div>
   </div>
 </template>
@@ -59,6 +92,7 @@ const props = defineProps({
   selection: { type: Object, required: true },
   commands: { type: Object, required: true },
   registry: { type: Object, required: true },
+  clipboard: { type: Object, default: null },
   mode: { type: String, default: 'edit' },
 });
 
@@ -68,6 +102,7 @@ const selectionRects = ref([]);
 const dropRect = ref(null);
 const dropLine = ref(null);
 const guide = ref({ x: null, y: null });
+const marquee = ref(null); // 框选矩形（画布坐标系）
 const zoom = ref(1);
 
 // 吸附阈值（屏幕像素）
@@ -153,6 +188,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (resizeHandler) window.removeEventListener('resize', resizeHandler);
   stopFreeDrag(true);
+  stopMarquee();
+  window.removeEventListener('mousedown', closeMenu);
+  window.removeEventListener('keydown', onMenuKeydown);
 });
 
 // ---------- 画布缩放 ----------
@@ -185,7 +223,7 @@ function onClick(event) {
 
 let hoverFrame = 0;
 function onMouseMove(event) {
-  if (props.mode === 'preview' || hoverFrame || freeDrag) return;
+  if (props.mode === 'preview' || hoverFrame || freeDrag || marqueeDrag) return;
   hoverFrame = requestAnimationFrame(() => {
     hoverFrame = 0;
     const id = getNodeIdFromEvent(event, canvasRef.value);
@@ -217,7 +255,11 @@ function findFreeNodeId(id) {
 function onMouseDown(event) {
   if (props.mode === 'preview' || event.button !== 0) return;
   const hitId = getNodeIdFromEvent(event, canvasRef.value);
-  if (!hitId) return;
+  // 空白处按下开始框选，缩放条上的点击不参与
+  if (!hitId) {
+    if (!event.target?.closest?.('.canvas__zoom')) startMarquee(event);
+    return;
+  }
   const id = findFreeNodeId(hitId);
   if (!id) return;
 
@@ -360,6 +402,195 @@ function stopFreeDrag(silent) {
     props.commands.updateStyle(id, { positionMode: 'free', x: nextX, y: nextY });
   }
 }
+
+// ---------- 空白区框选 ----------
+let marqueeDrag = null;
+
+// 鼠标位置换算到画布坐标系，与选中框测量口径保持一致
+function toCanvasPoint(event) {
+  const canvas = canvasRef.value;
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: event.clientX - rect.left + canvas.scrollLeft,
+    y: event.clientY - rect.top + canvas.scrollTop,
+  };
+}
+
+// 两个矩形是否相交
+function intersects(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.left < b.left + b.width &&
+    a.left + a.width > b.left &&
+    a.top < b.top + b.height &&
+    a.top + a.height > b.top
+  );
+}
+
+// 收集框选命中的节点：父级命中后不再深入，避免父子同时入选
+function pickInBox(box) {
+  const picked = [];
+  const visit = (node) => {
+    if (!node || node.meta?.hidden) return;
+    const rect = localRectOf(node.id);
+    if (rect && intersects(rect, box)) {
+      // 锁定节点不可选中，但不再往下找子节点
+      if (!node.meta?.locked) picked.push(node.id);
+      return;
+    }
+    for (const children of Object.values(node.slots || {})) {
+      for (const child of children || []) visit(child);
+    }
+  };
+  for (const children of Object.values(props.store.root.slots || {})) {
+    for (const child of children || []) visit(child);
+  }
+  return picked;
+}
+
+// 应用框选结果：按住 Ctrl/⌘ 时为追加选择
+function applyMarqueeSelection(ids) {
+  const additive = marqueeDrag?.additive === true;
+  const next = additive ? [...new Set([...marqueeDrag.base, ...ids])] : ids;
+  if (!next.length) {
+    props.selection.clear();
+    return;
+  }
+  props.selection.select(next[0]);
+  for (const id of next.slice(1)) props.selection.select(id, true);
+}
+
+function startMarquee(event) {
+  if (!canvasRef.value) return;
+  event.preventDefault();
+  const point = toCanvasPoint(event);
+  marqueeDrag = {
+    startX: point.x,
+    startY: point.y,
+    additive: event.ctrlKey || event.metaKey,
+    base: props.selection.state.selectedIds.slice(),
+    moved: false,
+  };
+  window.addEventListener('mousemove', onMarqueeMove);
+  window.addEventListener('mouseup', onMarqueeEnd, { once: true });
+}
+
+function onMarqueeMove(event) {
+  if (!marqueeDrag || !canvasRef.value) return;
+  const point = toCanvasPoint(event);
+  const box = {
+    left: Math.min(marqueeDrag.startX, point.x),
+    top: Math.min(marqueeDrag.startY, point.y),
+    width: Math.abs(point.x - marqueeDrag.startX),
+    height: Math.abs(point.y - marqueeDrag.startY),
+  };
+  // 超过 3px 才算框选，避免误伤普通点击
+  if (box.width > 3 || box.height > 3) marqueeDrag.moved = true;
+  if (!marqueeDrag.moved) return;
+  marquee.value = box;
+  hoverRect.value = null;
+  applyMarqueeSelection(pickInBox(box));
+}
+
+function onMarqueeEnd() {
+  const moved = marqueeDrag?.moved;
+  marquee.value = null;
+  marqueeDrag = null;
+  window.removeEventListener('mousemove', onMarqueeMove);
+  if (!moved) return;
+  // 框选结束后忽略紧随的一次点击，否则会立刻清空选择
+  suppressClick = true;
+  setTimeout(() => {
+    suppressClick = false;
+  }, 300);
+}
+
+function stopMarquee() {
+  marquee.value = null;
+  marqueeDrag = null;
+  window.removeEventListener('mousemove', onMarqueeMove);
+}
+
+// ---------- 右键菜单 ----------
+const menu = ref(null); // { x, y, nodeId }，x/y 为视口坐标
+
+const menuNode = computed(() => (menu.value?.nodeId ? props.store.getNode(menu.value.nodeId) : null));
+const menuParent = computed(() => (menu.value?.nodeId ? props.store.find(menu.value.nodeId) : null));
+const menuIsRoot = computed(() => !!menu.value && menu.value.nodeId === props.store.root.id);
+const menuLocked = computed(() => menuNode.value?.meta?.locked === true);
+// 根节点与锁定节点不做结构类操作
+const menuEditable = computed(() => !!menuNode.value && !menuIsRoot.value && !menuLocked.value);
+const menuCanMoveUp = computed(() => menuEditable.value && (menuParent.value?.index ?? 0) > 0);
+const menuCanMoveDown = computed(() => {
+  if (!menuEditable.value || !menuParent.value) return false;
+  const parent = props.store.getNode(menuParent.value.parentId);
+  const list = parent?.slots?.[menuParent.value.slotName] || [];
+  return menuParent.value.index < list.length - 1;
+});
+
+// 滚动时关闭菜单，避免菜单与内容错位
+function onCanvasScroll() {
+  menu.value = null;
+  refreshSelection();
+}
+
+function openContextMenu(event) {
+  if (props.mode === 'preview') return;
+  event.preventDefault();
+  const id = getNodeIdFromEvent(event, canvasRef.value);
+  const targetId = id || '';
+  // 右键可编辑节点时同步选中，保证菜单操作与选中一致
+  if (targetId && targetId !== props.store.root.id && !props.store.getNode(targetId)?.meta?.locked) {
+    if (!props.selection.isSelected(targetId)) props.selection.select(targetId);
+  }
+  menu.value = { x: event.clientX, y: event.clientY, nodeId: targetId };
+}
+
+function closeMenu() {
+  menu.value = null;
+}
+
+function onMenuKeydown(event) {
+  if (event.key === 'Escape') closeMenu();
+}
+
+function runMenu(action) {
+  const id = menu.value?.nodeId;
+  const node = id ? props.store.getNode(id) : null;
+  const parent = id ? props.store.find(id) : null;
+
+  if (action === 'copy') props.clipboard?.copy();
+  else if (action === 'cut') props.clipboard?.cut();
+  else if (action === 'paste') props.clipboard?.paste();
+  else if (action === 'delete') {
+    const ids = props.selection.state.selectedIds.filter((item) => item !== props.store.root.id);
+    // 右键的是多选中的一员时整组删除
+    if (ids.length > 1 && props.selection.isSelected(id)) props.commands.removeNodes(ids);
+    else props.commands.removeNode(id);
+    props.selection.clear();
+  } else if (action === 'toggleLock') {
+    props.commands.updateMeta(id, { locked: !node?.meta?.locked });
+  } else if (action === 'hide') {
+    props.commands.updateMeta(id, { hidden: true });
+    props.selection.clear();
+  } else if (action === 'moveUp' && parent?.parentId) {
+    props.commands.moveNode(id, parent.parentId, parent.slotName, parent.index - 1);
+  } else if (action === 'moveDown' && parent?.parentId) {
+    props.commands.moveNode(id, parent.parentId, parent.slotName, parent.index + 1);
+  }
+  closeMenu();
+}
+
+// 菜单打开时监听全局点击与 Esc，点击外部即关闭
+watch(menu, (next) => {
+  if (next) {
+    window.addEventListener('mousedown', closeMenu);
+    window.addEventListener('keydown', onMenuKeydown);
+  } else {
+    window.removeEventListener('mousedown', closeMenu);
+    window.removeEventListener('keydown', onMenuKeydown);
+  }
+});
 
 // ---------- 拖入/移动节点 ----------
 function isDescendant(ancestorId, id) {
@@ -547,6 +778,14 @@ function onDrop(event) {
   pointer-events: none;
 }
 
+/* 框选矩形 */
+.canvas__marquee {
+  position: absolute;
+  border: 1px dashed #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  pointer-events: none;
+}
+
 /* 对齐辅助线 */
 .canvas__guide {
   position: absolute;
@@ -592,6 +831,45 @@ function onDrop(event) {
   text-align: center;
   font-size: 12px;
   color: #1f2328;
+}
+
+/* 右键菜单 */
+.canvas__menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid #e4e8ee;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+.canvas__menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 13px;
+  color: #1f2328;
+  text-align: left;
+  cursor: pointer;
+}
+.canvas__menu button:hover:not(:disabled) {
+  background: #f2f6ff;
+  color: #1677ff;
+}
+.canvas__menu button:disabled {
+  color: #c0c7d0;
+  cursor: not-allowed;
+}
+.canvas__menu em {
+  font-style: normal;
+  font-size: 11px;
+  color: #8c959f;
 }
 
 /* 节点加载/错误/隐藏占位：内核包裹层是 display:contents，需要内部元素自己撑开 */

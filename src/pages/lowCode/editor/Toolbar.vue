@@ -3,7 +3,12 @@
     <div class="toolbar__brand">低代码工作台</div>
 
     <div class="toolbar__group">
-      <el-button size="small" :disabled="history.meta.undoCount === 0" @click="history.undo()">
+      <el-button
+        size="small"
+        data-tour="undo"
+        :disabled="history.meta.undoCount === 0"
+        @click="history.undo()"
+      >
         撤销
       </el-button>
       <el-button size="small" :disabled="history.meta.redoCount === 0" @click="history.redo()">

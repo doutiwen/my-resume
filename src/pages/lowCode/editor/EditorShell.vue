@@ -1,9 +1,10 @@
 <template>
   <div class="editor">
     <Toolbar :history="history" :perf="perf" :mode="mode" @update:mode="mode = $event">
+      <el-button size="small" @click="emit('back-home')">首页</el-button>
       <el-button size="small" @click="jsonVisible = true">JSON</el-button>
       <el-dropdown size="small" trigger="click" @command="onExportCommand">
-        <el-button size="small">导出 ▾</el-button>
+        <el-button size="small" data-tour="export">导出 ▾</el-button>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="schema">schema JSON</el-dropdown-item>
@@ -16,6 +17,8 @@
       <el-button size="small" type="primary" plain @click="onDemo">一键演示</el-button>
       <el-button size="small" @click="openPreviewPage">预览页</el-button>
       <el-button size="small" @click="logVisible = true">日志({{ eventLog.items.length }})</el-button>
+      <el-button size="small" @click="historyVisible = true">历史({{ history.meta.undoCount }})</el-button>
+      <el-button size="small" @click="perfVisible = true">性能</el-button>
       <el-button size="small" @click="restoreSample">示例</el-button>
       <el-button size="small" @click="clearCanvas">清空</el-button>
       <span class="editor__saved">{{ savedLabel }}</span>
@@ -57,6 +60,7 @@
         :selection="selection"
         :commands="commands"
         :registry="registry"
+        :clipboard="clipboard"
         :mode="mode"
       />
 
@@ -77,6 +81,12 @@
     />
 
     <EventLogPanel v-model:visible="logVisible" />
+
+    <HistoryPanel v-model:visible="historyVisible" :history="history" />
+
+    <PerfPanel v-model:visible="perfVisible" :store="store" />
+
+    <Tour :visible="tourVisible" @done="finishTour" />
   </div>
 </template>
 
@@ -90,17 +100,21 @@ import { dispatchAction } from '../core/action';
 import { perf } from '../core/perf';
 import { eventLog } from '../core/event-log';
 import { DOC_VERSION, createId, normalizeNode } from '../core/index.js';
-import { cloneWithNewIds } from '../core/tree';
+import { cloneWithNewIds, walk } from '../core/tree';
 import basicPage from '../demo/basic-page';
 import { createEmptyPage } from '../demo/empty-page';
 import Canvas from './Canvas.vue';
 import EventLogPanel from './EventLogPanel.vue';
+import HistoryPanel from './HistoryPanel.vue';
 import Inspector from './Inspector.vue';
 import JsonDrawer from './JsonDrawer.vue';
 import LayerPanel from './LayerPanel.vue';
 import Palette from './Palette.vue';
+import PerfPanel from './PerfPanel.vue';
 import Toolbar from './Toolbar.vue';
+import Tour from './Tour.vue';
 import { createCommands } from './commands';
+import { createClipboard } from './clipboard';
 import { createRunnableUrl, downloadText, generateRunnableHtml, generateVueSFC } from './codegen';
 import { runDemo } from './demo-script';
 import { exportSchema } from './export';
@@ -111,17 +125,26 @@ import { createSelection } from './selection';
 
 const props = defineProps({
   registry: { type: Object, required: true },
+  // 首页带来的意图：single-node / export
+  intent: { type: String, default: '' },
 });
+// 向外通知：返回首页、意图已处理
+const emit = defineEmits(['back-home', 'intent-done']);
 
 // 优先恢复上次编辑的内容，非法数据自动回落到示例页
 const store = new DocumentStore(loadDocument(props.registry) || basicPage);
 const history = new History();
 const commands = createCommands(store, history);
 const selection = createSelection();
+// 剪贴板：与选择集、命令配合完成复制/剪切/粘贴
+const clipboard = createClipboard({ store, commands, selection, registry: props.registry });
 const mode = ref('edit');
 const leftTab = ref('palette');
 const jsonVisible = ref(false);
 const logVisible = ref(false);
+const historyVisible = ref(false);
+const perfVisible = ref(false);
+const tourVisible = ref(false);
 
 // 动作由内核派发，组件不直接改文档
 // 页面级共享状态：初始值来自文档根节点，运行时独立维护
@@ -267,7 +290,16 @@ function onExportCommand(command) {
 
 function onDemo() {
   runDemo(
-    { registry: props.registry, commands, selection, store },
+    {
+      registry: props.registry,
+      commands,
+      selection,
+      store,
+      context,
+      setMode: (next) => {
+        mode.value = next;
+      },
+    },
     (step) => ElMessage.info(step),
   );
 }
@@ -275,6 +307,49 @@ function onDemo() {
 // 打开独立预览页（新标签），数据来自本地已保存的文档
 function openPreviewPage() {
   window.open('/lowcodePreview', '_blank');
+}
+
+// 首页入口意图：进入后做一次最小演示，避免用户不知道从哪看
+function applyIntent(intent) {
+  if (intent === 'single-node') {
+    const id = findFirstNodeId('LcText');
+    if (id) {
+      selection.select(id);
+      const size = Number(store.getNode(id)?.style?.fontSize) || 14;
+      commands.updateStyle(id, { fontSize: size + 2 });
+      ElMessage.success('只改了一个节点的字号，可打开「性能」查看更新粒度');
+    }
+  } else if (intent === 'export') {
+    ElMessage.info('点右上角「导出 → 可运行 HTML」，即可下载零依赖页面');
+  }
+  emit('intent-done');
+}
+
+// 找到第一个指定类型的节点，用于意图演示
+function findFirstNodeId(type) {
+  let found = '';
+  walk(store.root, (node) => {
+    if (!found && node.type === type) found = node.id;
+  });
+  return found;
+}
+
+// 引导只展示一次
+function readTourDone() {
+  try {
+    return localStorage.getItem('lc-tour-done') === '1';
+  } catch {
+    return true;
+  }
+}
+
+function finishTour() {
+  tourVisible.value = false;
+  try {
+    localStorage.setItem('lc-tour-done', '1');
+  } catch {
+    // 隐私模式下写入失败不影响使用
+  }
 }
 
 // 快捷键：撤销/重做/删除/复制，输入框内不拦截
@@ -301,6 +376,22 @@ function onKeydown(event) {
     duplicateSelected();
     return;
   }
+  // 复制/剪切/粘贴：走剪贴板，粘贴会自动分配新 id
+  if (meta && key === 'c') {
+    event.preventDefault();
+    clipboard.copy();
+    return;
+  }
+  if (meta && key === 'x') {
+    event.preventDefault();
+    clipboard.cut();
+    return;
+  }
+  if (meta && key === 'v') {
+    event.preventDefault();
+    clipboard.paste();
+    return;
+  }
   if (event.key === 'Delete' || event.key === 'Backspace') {
     const ids = selection.state.selectedIds.filter((id) => id !== store.root.id);
     if (!ids.length) return;
@@ -311,7 +402,13 @@ function onKeydown(event) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown);
+  // 首页入口意图：进入后执行一次最小演示
+  if (props.intent) applyIntent(props.intent);
+  // 首次进入展示引导；带意图进入时不打扰
+  else if (!readTourDone()) tourVisible.value = true;
+});
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   if (saveTimer) clearTimeout(saveTimer);

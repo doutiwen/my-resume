@@ -194,6 +194,26 @@ export function createCommands(store, history) {
       run(command);
     },
 
+    // 批量插入（粘贴）：整批只产生一条历史记录
+    pasteNodes(parentId, slotName, nodes, index = -1) {
+      if (!nodes || !nodes.length) return;
+      const command = {
+        label: `粘贴 ${nodes.length} 个节点`,
+        undo: () => {
+          for (const node of nodes) {
+            store.commit((doc) => removeNode(doc, node.id).affected);
+          }
+        },
+        redo: () => {
+          nodes.forEach((node, offset) => {
+            const at = index < 0 ? -1 : index + offset;
+            store.commit((doc) => insertNode(doc, parentId, slotName, node, at));
+          });
+        },
+      };
+      run(command);
+    },
+
     // 更新基础信息：名称、锁定、隐藏
     updateMeta(nodeId, patch) {
       const node = store.getNode(nodeId);

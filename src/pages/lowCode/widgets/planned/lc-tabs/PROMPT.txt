@@ -1,0 +1,16 @@
+组件：lc-tabs（LcTabs）
+目标：标签页容器，每个标签是一个独立插槽。
+
+功能
+- props.tabs 为标签配置数组，元素 { key, title }。
+- 每个标签对应一个具名插槽，容器声明 container.slots 由 tabs 动态推导。
+- 点击标签切换当前页，只渲染当前标签的子树。
+- 切换时上报 onEvent('tab-change')，事件携带 key。
+
+属性
+- tabs：标签数组。
+- activeKey：默认选中的标签。
+- type：line / card 两种视觉风格。
+
+约束
+- 标签数量变化时插槽随之增删，未匹配的旧插槽内容要保留在文档里，不能丢数据。

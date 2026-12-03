@@ -72,6 +72,17 @@ export class History {
     return command;
   }
 
+  /**
+   * 跳到指定历史位置
+   * index 表示保留多少条已执行命令：0 为初始状态，past.length 为最新状态
+   */
+  jumpTo(index) {
+    const total = this.past.length + this.future.length;
+    const target = Math.max(0, Math.min(Math.trunc(Number(index) || 0), total));
+    while (this.past.length > target && this.canUndo()) this.undo();
+    while (this.past.length < target && this.canRedo()) this.redo();
+  }
+
   clear() {
     this.past = [];
     this.future = [];

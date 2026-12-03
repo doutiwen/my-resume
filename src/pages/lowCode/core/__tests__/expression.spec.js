@@ -4,6 +4,7 @@ import { evaluate } from '../expression';
 
 const scope = {
   data: { title: '你好', items: [{ id: 1 }, { id: 2 }] },
+  names: ['a', 'b'],
   count: 3,
   flag: true,
 };
@@ -35,6 +36,67 @@ describe('evaluate 基础能力', () => {
 
   it('字符串值参与比较', () => {
     expect(evaluate("data.title === '你好'", scope)).toBe(true);
+  });
+});
+
+describe('evaluate 算术运算', () => {
+  it('四则与取余', () => {
+    expect(evaluate('1 + 2 * 3')).toBe(7);
+    expect(evaluate('(1 + 2) * 3')).toBe(9);
+    expect(evaluate('10 - 4 / 2')).toBe(8);
+    expect(evaluate('count % 2', scope)).toBe(1);
+  });
+
+  it('一元正负号', () => {
+    expect(evaluate('-count', scope)).toBe(-3);
+    expect(evaluate('+count + 1', scope)).toBe(4);
+    expect(evaluate('-(1 + 2)')).toBe(-3);
+  });
+
+  it('算术与比较混用', () => {
+    expect(evaluate('count * 2 > 5', scope)).toBe(true);
+    expect(evaluate('count + 1 === 4', scope)).toBe(true);
+  });
+
+  it('加号同时承担字符串拼接', () => {
+    expect(evaluate("'a' + count", scope)).toBe('a3');
+    expect(evaluate("data.title + '！'", scope)).toBe('你好！');
+  });
+});
+
+describe('evaluate 白名单函数', () => {
+  it('字符串与长度', () => {
+    expect(evaluate('len(data.title)', scope)).toBe(2);
+    expect(evaluate('len(data.items)', scope)).toBe(2);
+    expect(evaluate("upper('ab')")).toBe('AB');
+    expect(evaluate("lower('AB')")).toBe('ab');
+    expect(evaluate("string(12)")).toBe('12');
+    expect(evaluate('len(missing)', scope)).toBe(0);
+  });
+
+  it('数值处理', () => {
+    expect(evaluate("number('12')")).toBe(12);
+    expect(evaluate("number('abc')")).toBe(0);
+    expect(evaluate('round(1.234, 2)')).toBe(1.23);
+    expect(evaluate('round(1.5)')).toBe(2);
+    expect(evaluate('floor(1.9)')).toBe(1);
+    expect(evaluate('ceil(1.1)')).toBe(2);
+    expect(evaluate('-abs(0 - 3)')).toBe(-3);
+  });
+
+  it('多参数与数组', () => {
+    expect(evaluate('min(3, 1, 2)')).toBe(1);
+    expect(evaluate('max(3, 1, 2)')).toBe(3);
+    expect(evaluate('min()')).toBe(0);
+    expect(evaluate("join(names, '-')", scope)).toBe('a-b');
+    expect(evaluate('join(names)', scope)).toBe('a,b');
+    expect(evaluate("join('ab', '-')")).toBe('ab');
+  });
+
+  it('支持嵌套调用与表达式实参', () => {
+    expect(evaluate('max(count * 2, len(data.title))', scope)).toBe(6);
+    expect(evaluate("upper(string(round(1.26, 1)))")).toBe('1.3');
+    expect(evaluate("len(join('abc', ','))")).toBe(3);
   });
 });
 

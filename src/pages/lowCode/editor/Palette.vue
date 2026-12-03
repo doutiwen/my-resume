@@ -1,5 +1,5 @@
 <template>
-  <aside class="palette">
+  <aside class="palette" data-tour="palette">
     <div class="palette__search">
       <el-input v-model="keyword" size="small" placeholder="搜索组件" clearable />
     </div>
