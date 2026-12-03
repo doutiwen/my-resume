@@ -62,7 +62,13 @@ export default defineConfig(({ command, mode }) => {
           deleteOriginFile: true,
         }), //产品模式下开启gzip压缩
       Pages({
-        exclude: ['**/common/**'],
+        // lowCode 下的内核/编辑器/组件不属于页面，排除后避免大量无效路由进入构建
+        exclude: [
+          '**/common/**',
+          '**/lowCode/core/**',
+          '**/lowCode/editor/**',
+          '**/lowCode/widgets/**',
+        ],
         extensions: ['vue', 'js', 'jsx', 'tsx'],
       }),
     ].filter((i) => !!i),

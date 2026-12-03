@@ -4,6 +4,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['src/pages/gisMap/common/**/__tests__/**/*.spec.js'],
+    include: [
+      'src/pages/gisMap/common/**/__tests__/**/*.spec.js',
+      'src/pages/lowCode/**/__tests__/**/*.spec.js',
+    ],
   },
 });
