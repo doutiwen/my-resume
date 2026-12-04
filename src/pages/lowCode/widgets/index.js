@@ -6,7 +6,7 @@ import textManifest from './builtin/lc-text/manifest';
 import buttonManifest from './builtin/lc-button/manifest';
 import dataViewManifest from './builtin/lc-data-view/manifest';
 
-export const builtinProvider = {
+const builtinProvider = {
   id: 'builtin',
   sdkVersion: SDK_VERSION,
   mode: 'local',

@@ -189,12 +189,3 @@ export function normalizeDocument(doc, registry) {
   }
   return next;
 }
-
-/**
- * 文档迁移入口：目前只补齐版本号
- * 后续结构变化（例如字段改名）都在这里逐版本处理
- */
-export function migrateDocument(doc) {
-  if (!isPlainObject(doc)) return doc;
-  return { ...doc, version: doc.version ?? DOC_VERSION };
-}

@@ -28,11 +28,6 @@ export function getByPath(scope, path) {
   return current;
 }
 
-// 文本插值：{{ 表达式 }} 走安全求值
-export function interpolate(template, scope) {
-  return resolveTemplate(template, scope || {});
-}
-
 /**
  * 创建运行时上下文
  * options: { env, theme, request, action, logger, state, sources, bus, setState }

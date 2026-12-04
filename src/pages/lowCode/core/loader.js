@@ -39,8 +39,3 @@ export function loadWidget(type, manifest, timeout = 8000) {
   cache.set(type, task);
   return task;
 }
-
-// 清空缓存（热更新或切换组件库时使用）
-export function clearWidgetCache() {
-  cache.clear();
-}

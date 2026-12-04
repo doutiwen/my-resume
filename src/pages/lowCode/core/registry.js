@@ -111,7 +111,7 @@ export class WidgetRegistry {
 export const registry = new WidgetRegistry();
 
 // 属性控件注册表：控件实现由编辑器提供，内核只认 key
-export class ControlRegistry {
+class ControlRegistry {
   constructor() {
     this.controls = new Map();
   }

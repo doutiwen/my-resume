@@ -33,17 +33,6 @@ export function findNode(doc, id) {
   return result;
 }
 
-// 收起子节点时收集全部 id，便于整棵子树通知
-export function collectIds(node, ids = []) {
-  if (!node) return ids;
-  ids.push(node.id);
-  const slots = node.slots || {};
-  for (const slotName of Object.keys(slots)) {
-    for (const child of slots[slotName] || []) collectIds(child, ids);
-  }
-  return ids;
-}
-
 // 插入子节点，返回受影响的 id 列表
 export function insertNode(doc, parentId, slotName, node, index = -1) {
   const target = findNode(doc, parentId);

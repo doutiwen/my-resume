@@ -23,11 +23,3 @@ export function saveDocument(doc) {
     // 存储不可用时静默降级，不影响编辑
   }
 }
-
-export function clearSavedDocument() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // 忽略
-  }
-}

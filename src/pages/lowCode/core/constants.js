@@ -30,14 +30,6 @@ export const SECTION = Object.freeze({
   DATA: 'data',
 });
 
-// 分区展示名
-export const SECTION_LABEL = Object.freeze({
-  props: '内容',
-  style: '样式',
-  events: '交互',
-  data: '数据',
-});
-
 // 属性控件类型（由控件注册表映射到具体实现）
 export const CONTROL = Object.freeze({
   INPUT: 'Input',
