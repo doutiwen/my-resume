@@ -73,7 +73,8 @@ export const PLANETS = [
     themeColor: '#9c9186',
     textures: { surface: 'mercury' },
     description: '最靠近太阳的岩石行星，几乎没有大气，昼夜温差超过 600℃。',
-    page: null,
+    // 低代码工作台页：拖拽搭页、数据驱动、零依赖导出
+    page: { path: '/lowCode', title: '低代码工作台', desc: '拖拽搭页与零依赖导出' },
   },
   {
     id: 'venus',
