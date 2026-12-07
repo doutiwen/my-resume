@@ -1,0 +1,136 @@
+/* 脚手架配置台的全局视觉变量与基础样式
+   只作用于本页与 Teleport 出去的抽屉，避免污染全站其他页面 */
+.scaffold-page,
+.drawer-mask {
+  --sc-bg: #060b14;
+  --sc-bg-soft: #0b1524;
+  --sc-panel: rgba(13, 23, 40, 0.9);
+  --sc-panel-solid: #0d1728;
+  --sc-line: rgba(110, 168, 254, 0.14);
+  --sc-line-strong: rgba(110, 196, 224, 0.38);
+  --sc-text: #d7e5f5;
+  --sc-muted: #7d92ab;
+  --sc-faint: #536780;
+  --sc-accent: #3ee0c5;
+  --sc-accent-soft: rgba(62, 224, 197, 0.12);
+  --sc-accent-2: #6ea8fe;
+  --sc-warn: #f0b45a;
+  --sc-warn-soft: rgba(240, 180, 90, 0.14);
+  --sc-error: #ff6b81;
+  --sc-error-soft: rgba(255, 107, 129, 0.14);
+  --sc-add: #45d67f;
+  --sc-del: #ff6b81;
+  --sc-mod: #f0b45a;
+  --sc-radius: 10px;
+  --sc-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
+}
+
+.scaffold-page {
+  position: relative;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--sc-bg);
+  color: var(--sc-text);
+}
+
+/* 背景网格：用两层线性渐变模拟坐标纸，避免引入图片 */
+.scaffold-page::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(110, 168, 254, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(110, 168, 254, 0.045) 1px, transparent 1px);
+  background-size: 32px 32px;
+  pointer-events: none;
+}
+
+/* 顶部环境光，给深色界面一点层次 */
+.scaffold-page::after {
+  content: '';
+  position: absolute;
+  top: -220px;
+  left: 50%;
+  width: 900px;
+  height: 420px;
+  transform: translateX(-50%);
+  background: radial-gradient(circle, rgba(62, 224, 197, 0.12), transparent 68%);
+  pointer-events: none;
+}
+
+.scaffold-page * {
+  box-sizing: border-box;
+}
+
+.scaffold-page ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scaffold-page ::-webkit-scrollbar-thumb {
+  background: rgba(110, 168, 254, 0.24);
+  border-radius: 4px;
+}
+
+.scaffold-page ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 通用小按钮 */
+.sc-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sc-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sc-btn:hover {
+  border-color: var(--sc-line-strong);
+  color: var(--sc-text);
+}
+
+.sc-btn--primary {
+  border-color: rgba(62, 224, 197, 0.5);
+  background: var(--sc-accent-soft);
+  color: var(--sc-accent);
+}
+
+.sc-btn--primary:hover {
+  background: rgba(62, 224, 197, 0.2);
+  color: #9ff3e6;
+}
+
+/* 通用小标签 */
+.sc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--sc-line);
+  border-radius: 999px;
+  color: var(--sc-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.sc-chip--accent {
+  border-color: rgba(62, 224, 197, 0.35);
+  color: var(--sc-accent);
+}
+
+/* 状态色 */
+.sc-text-add {
+  color: var(--sc-add);
+}
+
+.sc-text-del {
+  color: var(--sc-del);
+}
+
+.sc-text-mod {
+  color: var(--sc-mod);
+}

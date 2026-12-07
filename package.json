@@ -8,6 +8,7 @@
     "build": "vite build --mode=prod",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify:scaffold": "node scripts/verify-scaffold.mjs",
     "process:geojson": "node scripts/process-geojson.js"
   },
   "dependencies": {

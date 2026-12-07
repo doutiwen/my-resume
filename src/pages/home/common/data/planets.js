@@ -164,6 +164,7 @@ export const PLANETS = [
     themeColor: '#4a6fd4',
     textures: { surface: 'neptune' },
     description: '距离太阳最远的行星，风速可达 2000 km/h，是太阳系风暴最猛烈的世界。',
-    page: null,
+    // 在线脚手架配置台：选择技术栈，现场推导工程结构与每个文件的用途
+    page: { path: '/scaffold', title: '脚手架配置台', desc: '规则驱动的工程结构推导' },
   },
 ];
