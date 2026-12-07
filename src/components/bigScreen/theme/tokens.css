@@ -1,0 +1,104 @@
+/* 数据中心运维大屏 · 主题变量
+   1. 色板按“层次梯度”组织：表面 4 级、文字 4 级、边框 3 级，明度递减即重要性递减；
+   2. 暗色为默认主题，浅色通过 :root[data-theme='light'] 覆盖同名变量；
+   3. 组件样式只允许引用变量，不允许出现硬编码颜色，保证换主题零成本。 */
+:root {
+  color-scheme: dark;
+
+  /* 表面：从画布到最上层卡片 */
+  --ds-bg: #080c12;
+  --ds-surface-1: #111923;
+  --ds-surface-2: #16202c;
+  --ds-surface-3: #1c2836;
+
+  /* 文字：主 / 次 / 辅 / 弱 */
+  --ds-text-1: #e6edf3;
+  --ds-text-2: #9fb0c0;
+  --ds-text-3: #6b7c8c;
+  --ds-text-4: #465666;
+
+  /* 语义色：暖族，只用来标记状态，不用来标记身份 */
+  --ds-brand: #2fd8e8;
+  --ds-ok: #2ecc8f;
+  --ds-warn: #f5a524;
+  --ds-danger: #f0524f;
+
+  /* 系列色：冷族，用于区分维度而非状态 */
+  --ds-s1: #22c3d6;
+  --ds-s2: #4e9bff;
+  --ds-s3: #7c7cf0;
+  --ds-s4: #b07cf0;
+
+  /* 边框：三个透明度档位 */
+  --ds-line-1: rgba(255, 255, 255, 0.06);
+  --ds-line-2: rgba(255, 255, 255, 0.1);
+  --ds-line-3: rgba(255, 255, 255, 0.18);
+
+  /* 语义色的低饱和底衬，只做背景，不做正文色 */
+  --ds-brand-soft: rgba(47, 216, 232, 0.12);
+  --ds-ok-soft: rgba(46, 204, 143, 0.12);
+  --ds-warn-soft: rgba(245, 165, 36, 0.12);
+  --ds-danger-soft: rgba(240, 82, 79, 0.12);
+
+  /* 图形底衬 */
+  --ds-track: rgba(255, 255, 255, 0.07);
+  --ds-grid: rgba(148, 176, 196, 0.08);
+  --ds-band: rgba(255, 255, 255, 0.07);
+  --ds-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+
+  /* 温区热力带：连续量用顺序色阶，只有最热两档进入暖色区 */
+  --ds-heat-0: #111b25;
+  --ds-heat-1: #14323d;
+  --ds-heat-2: #1c4c56;
+  --ds-heat-3: #b4761c;
+  --ds-heat-4: #f0524f;
+
+  /* 圆角：大屏上只保留小圆角，避免“卡片 App”的观感 */
+  --ds-r-sm: 4px;
+  --ds-r-md: 6px;
+  --ds-r-lg: 10px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --ds-bg: #eef2f6;
+  --ds-surface-1: #ffffff;
+  --ds-surface-2: #f8fafc;
+  --ds-surface-3: #e8eef4;
+
+  --ds-text-1: #0f1b26;
+  --ds-text-2: #4a5c6b;
+  --ds-text-3: #78879a;
+  --ds-text-4: #a9b6c2;
+
+  --ds-brand: #0b7c8c;
+  --ds-ok: #0e8a5f;
+  --ds-warn: #a85f00;
+  --ds-danger: #c42b26;
+
+  --ds-s1: #0b7c8c;
+  --ds-s2: #2563eb;
+  --ds-s3: #5b4fd0;
+  --ds-s4: #8b3fc4;
+
+  --ds-line-1: rgba(16, 32, 48, 0.06);
+  --ds-line-2: rgba(16, 32, 48, 0.12);
+  --ds-line-3: rgba(16, 32, 48, 0.22);
+
+  --ds-brand-soft: rgba(11, 124, 140, 0.1);
+  --ds-ok-soft: rgba(14, 138, 95, 0.1);
+  --ds-warn-soft: rgba(168, 95, 0, 0.1);
+  --ds-danger-soft: rgba(196, 43, 38, 0.1);
+
+  --ds-track: rgba(16, 32, 48, 0.07);
+  --ds-grid: rgba(16, 32, 48, 0.08);
+  --ds-band: rgba(16, 32, 48, 0.07);
+  --ds-shadow: 0 10px 24px rgba(16, 32, 48, 0.08);
+
+  --ds-heat-0: #dfe7ee;
+  --ds-heat-1: #c6dce3;
+  --ds-heat-2: #9dbfc9;
+  --ds-heat-3: #d99a3a;
+  --ds-heat-4: #c42b26;
+}

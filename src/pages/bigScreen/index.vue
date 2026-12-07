@@ -1,546 +1,266 @@
 <template>
-  <div class="dashboard-container">
-    <header class="dashboard-header animate-header">
-      <h1 class="header-title">气象水利监测中心大屏</h1>
-      <div class="header-right">
-        <div class="header-number">13215</div>
-        <div class="header-label">总监测数</div>
-      </div>
-    </header>
+  <div class="ds-viewport">
+    <div
+      class="ds-screen"
+      :style="{ transform: `scale(${scale})`, width: designWidth + 'px', height: designHeight + 'px' }"
+    >
+      <header class="ds-header">
+        <div class="ds-header__title">
+          <h1>数据中心运维监控</h1>
+          <span>IDC OPERATIONS · 华东 01 机房</span>
+        </div>
 
-    <div class="dashboard-content">
-      <div class="panel-left">
-        <div class="panel-card animate-panel" style="animation-delay: 0.1s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">水利保障</h2>
-            <span class="panel-subtitle">Water conservancy guarantee</span>
-          </div>
-          <div class="chart-height">
-            <WaterConservancyChart :data="waterConservancyData" />
+        <div class="ds-stats">
+          <div v-for="s in stats" :key="s.label" class="ds-stat">
+            <span class="ds-stat__label">{{ s.label }}</span>
+            <span class="ds-stat__value" :class="s.tone">
+              {{ s.value }}<i>{{ s.unit }}</i>
+            </span>
           </div>
         </div>
 
-        <div class="panel-card animate-panel" style="animation-delay: 0.2s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">监测站点排行</h2>
-            <span class="panel-subtitle">Monitoring site ranking</span>
-          </div>
-          <MonitoringRank :data="monitoringRankData" />
+        <div class="ds-header__side">
+          <span class="ds-clock"><i></i>{{ clockText }}</span>
+          <ThemeSwitch />
+        </div>
+      </header>
+
+      <main class="ds-main">
+        <div class="ds-col ds-col--left">
+          <HealthPanel class="p-health" />
+          <AlertQueue class="p-fill" />
         </div>
 
-        <div class="panel-card animate-panel" style="animation-delay: 0.3s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">气象站所统计</h2>
-            <span class="panel-subtitle">Statistics of meteorological stations</span>
-          </div>
-          <div class="stats-row">
-            <div class="stat-box">
-              <div class="stat-label">云量监测</div>
-              <div class="stat-value stat-value-cyan">260个</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">风向监测</div>
-              <div class="stat-value stat-value-amber">16个</div>
-            </div>
-          </div>
-          <div class="chart-height">
-            <StationStats :data="stationStatsData" />
-          </div>
-        </div>
-      </div>
-
-      <div class="panel-center">
-        <ChinaMap3D @click="handleProvinceClick" />
-      </div>
-
-      <div class="panel-right">
-        <div class="panel-card animate-panel" style="animation-delay: 0.1s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">气象监测统计</h2>
-            <span class="panel-subtitle">Meteorological monitoring statistics</span>
-          </div>
-          <MeteoMonitoring :data="meteoMonitoringData" />
+        <div class="ds-col ds-col--center">
+          <SpaceIndex3D class="p-fill" />
+          <TimeBand class="p-time" />
         </div>
 
-        <div class="panel-card animate-panel" style="animation-delay: 0.2s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">预计分析</h2>
-            <span class="panel-subtitle">Forecast analysis</span>
-          </div>
-          <div class="chart-height">
-            <ForecastAnalysis :data="forecastAnalysisData" />
-          </div>
+        <div class="ds-col ds-col--right">
+          <RackDetail class="p-detail" />
+          <LoadRanking class="p-rank" />
+          <EventStream class="p-fill" />
         </div>
-
-        <div class="panel-card animate-panel" style="animation-delay: 0.3s">
-          <div class="panel-header">
-            <div class="panel-title-icon"></div>
-            <h2 class="panel-title">未来监测分析</h2>
-            <span class="panel-subtitle">Future monitoring and analysis</span>
-          </div>
-          <div class="chart-height">
-            <FutureMonitoring :data="futureMonitoringData" />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bottom-nav">
-      <button @click="activeTab = 'meteo'" :class="['nav-item', { active: activeTab === 'meteo' }]">
-        气象总览
-      </button>
-      <button @click="activeTab = 'water'" :class="['nav-item', { active: activeTab === 'water' }]">
-        水利预计
-      </button>
+      </main>
     </div>
   </div>
 </template>
 
 <script setup>
-  import { ref, onMounted } from 'vue';
-  import WaterConservancyChart from './common/components/WaterConservancyChart.vue';
-  import MonitoringRank from './common/components/MonitoringRank.vue';
-  import StationStats from './common/components/StationStats.vue';
-  import MeteoMonitoring from './common/components/MeteoMonitoring.vue';
-  import ForecastAnalysis from './common/components/ForecastAnalysis.vue';
-  import FutureMonitoring from './common/components/FutureMonitoring.vue';
-  import ChinaMap3D from './common/components/ChinaMap3D';
-  import { mockApi } from '@/utils/mockApi';
+  import { computed, onMounted, onUnmounted } from 'vue';
+  import HealthPanel from './common/components/HealthPanel.vue';
+  import AlertQueue from './common/components/AlertQueue.vue';
+  import SpaceIndex3D from './common/components/SpaceIndex3D.vue';
+  import TimeBand from './common/components/TimeBand.vue';
+  import RackDetail from './common/components/RackDetail.vue';
+  import LoadRanking from './common/components/LoadRanking.vue';
+  import EventStream from './common/components/EventStream.vue';
+  import ThemeSwitch from './common/components/ThemeSwitch.vue';
+  import { useIdcStore } from './common/store/idcBoard';
+  import { useScreenScale } from './common/composables/useScreenScale';
+  // 主题变量：全站只有这一份色板定义，必须在页面样式之前注入
+  import './common/theme/tokens.css';
 
-  const activeTab = ref('meteo');
+  const store = useIdcStore();
+  const { scale, designWidth, designHeight } = useScreenScale();
 
-  const waterConservancyData = ref([]);
-  const monitoringRankData = ref([]);
-  const stationStatsData = ref([]);
-  const meteoMonitoringData = ref(null);
-  const forecastAnalysisData = ref([]);
-  const futureMonitoringData = ref(null);
-
-  const fetchData = async () => {
-    try {
-      const [waterData, rankData, stationData, meteoData, forecastData, futureData] =
-        await Promise.all([
-          mockApi.fetchWaterConservancyData(),
-          mockApi.fetchMonitoringRankData(),
-          mockApi.fetchStationStatsData(),
-          mockApi.fetchMeteoMonitoringData(),
-          mockApi.fetchForecastAnalysisData(),
-          mockApi.fetchFutureMonitoringData(),
-        ]);
-
-      waterConservancyData.value = waterData;
-      monitoringRankData.value = rankData;
-      stationStatsData.value = stationData;
-      meteoMonitoringData.value = meteoData;
-      forecastAnalysisData.value = forecastData;
-      futureMonitoringData.value = futureData;
-    } catch (error) {
-      console.error('Failed to fetch data:', error);
-    }
-  };
-
-  const handleProvinceClick = async (event) => {
-    console.log('点击了省份:', event.name);
-
-    try {
-      const [waterData, rankData, stationData, meteoData, forecastData, futureData] =
-        await Promise.all([
-          mockApi.fetchWaterConservancyData(),
-          mockApi.fetchMonitoringRankData(),
-          mockApi.fetchStationStatsData(),
-          mockApi.fetchMeteoMonitoringData(),
-          mockApi.fetchForecastAnalysisData(),
-          mockApi.fetchFutureMonitoringData(),
-        ]);
-
-      waterConservancyData.value = waterData;
-      monitoringRankData.value = rankData;
-      stationStatsData.value = stationData;
-      meteoMonitoringData.value = meteoData;
-      forecastAnalysisData.value = forecastData;
-      futureMonitoringData.value = futureData;
-    } catch (error) {
-      console.error('Failed to fetch province data:', error);
-    }
-  };
-
-  onMounted(() => {
-    fetchData();
+  // 时钟直接复用 store 的秒级心跳，页面里不再单独维护定时器
+  const clockText = computed(() => {
+    const d = new Date(store.clock);
+    return [d.getHours(), d.getMinutes(), d.getSeconds()]
+      .map((n) => String(n).padStart(2, '0'))
+      .join(':');
   });
+
+  const health = computed(() => store.health);
+
+  const stats = computed(() => [
+    { label: '机柜', value: health.value.onlineCount, unit: `/ ${store.racks.length} 台`, tone: '' },
+    { label: '活动告警', value: health.value.activeCount, unit: '条', tone: 'is-warn' },
+    { label: 'PUE', value: store.pueNow.toFixed(2), unit: '', tone: '' },
+    { label: '总功耗', value: store.snapshot.facilityPower, unit: 'kW', tone: '' },
+  ]);
+
+  onMounted(() => store.start());
+  onUnmounted(() => store.stop());
 </script>
 
-<style lang="scss" scoped>
-  @keyframes headerAnim {
-    from {
-      opacity: 0;
-      transform: translateY(-30px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
+<style lang="scss">
+  /* 主题切换只过渡颜色相关属性，绝不用 transition: all，避免布局参与动画 */
+  .ds-screen,
+  .ds-screen * {
+    transition-property: background-color, border-color, color, fill, stroke, box-shadow;
+    transition-duration: 0.18s;
+    transition-timing-function: ease;
   }
+</style>
 
-  @keyframes panelAnim {
-    from {
-      opacity: 0;
-      transform: translateY(20px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .dashboard-container {
-    width: 100vw;
-    height: 100vh;
-    min-width: 1920px;
-    min-height: 1080px;
-    background: linear-gradient(135deg, #0a1929 0%, #0f2a47 50%, #0a1929 100%);
+<style scoped lang="scss">
+  .ds-viewport {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ds-bg);
     overflow: hidden;
-    position: relative;
+  }
+
+  .ds-screen {
+    flex: none;
     display: flex;
     flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 16px;
+    background: var(--ds-bg);
+    transform-origin: center center;
+    color: var(--ds-text-1);
+    font-variant-numeric: tabular-nums;
+  }
 
-    &::before {
-      content: '';
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background-image:
-        linear-gradient(rgba(34, 211, 238, 0.03) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(34, 211, 238, 0.03) 1px, transparent 1px);
-      background-size: 50px 50px;
-      pointer-events: none;
+  /* ---------- 顶部 ---------- */
+  .ds-header {
+    flex: none;
+    height: 58px;
+    display: flex;
+    align-items: center;
+    gap: 28px;
+  }
+
+  .ds-header__title {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+
+    h1 {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--ds-text-1);
     }
 
-    .dashboard-header {
-      z-index: 50;
-      padding-top: 1.5rem;
-      padding-bottom: 1rem;
-      animation: headerAnim 0.6s ease-out;
+    span {
+      font-size: 9px;
+      letter-spacing: 0.18em;
+      color: var(--ds-text-4);
+    }
+  }
 
-      .header-title {
-        font-size: 1.75rem;
-        font-weight: 700;
-        color: #fff;
-        text-align: center;
-        letter-spacing: 0.5rem;
-        text-shadow:
-          0 0 20px rgba(34, 211, 238, 0.5),
-          0 0 40px rgba(34, 211, 238, 0.3),
-          0 0 60px rgba(34, 211, 238, 0.2);
-      }
+  .ds-stats {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    margin-left: 12px;
+    padding-left: 28px;
+    border-left: 1px solid var(--ds-line-2);
+  }
 
-      .header-right {
-        position: absolute;
-        top: 2rem;
-        right: 2rem;
-        text-align: right;
+  .ds-stat {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
 
-        .header-number {
-          font-size: 1.5rem;
-          font-weight: 700;
-          color: #22d3ee;
-          text-shadow:
-            0 0 10px rgba(34, 211, 238, 0.5),
-            0 0 20px rgba(34, 211, 238, 0.3);
-        }
-
-        .header-label {
-          font-size: 0.75rem;
-          color: rgba(255, 255, 255, 0.7);
-        }
-      }
+    &__label {
+      font-size: 11px;
+      color: var(--ds-text-3);
     }
 
-    .dashboard-content {
-      flex: 1;
-      height: 1px;
-      position: relative;
-      display: flex;
+    &__value {
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--ds-text-1);
 
-      .panel-left {
-        width: 20%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        gap: 0.75rem;
-
-        .panel-card {
-          background: linear-gradient(
-            135deg,
-            rgba(13, 42, 67, 0.8) 0%,
-            rgba(20, 64, 101, 0.6) 50%,
-            rgba(13, 42, 67, 0.8) 100%
-          );
-          border: 1px solid rgba(34, 211, 238, 0.3);
-          border-radius: 0.75rem;
-          backdrop-filter: blur(20px);
-          position: relative;
-          flex: 1;
-          padding: 0.875rem;
-          min-height: 8rem;
-          animation: panelAnim 0.5s ease-out forwards;
-          opacity: 0;
-          display: flex;
-          flex-direction: column;
-          box-shadow:
-            0 0 30px rgba(34, 211, 238, 0.15),
-            inset 0 0 30px rgba(34, 211, 238, 0.05);
-
-          &::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.6), transparent);
-          }
-
-          &::after {
-            content: '';
-            position: absolute;
-            top: -1px;
-            left: -1px;
-            right: -1px;
-            bottom: -1px;
-            border-radius: 0.75rem;
-            border: 1px solid transparent;
-            background: linear-gradient(rgba(34, 211, 238, 0.3), rgba(34, 211, 238, 0.1)) border-box;
-            mask:
-              linear-gradient(#fff 0 0) padding-box,
-              linear-gradient(#fff 0 0);
-            mask-composite: exclude;
-            pointer-events: none;
-          }
-
-          .panel-header {
-            display: flex;
-            align-items: center;
-            margin-bottom: 0.5rem;
-
-            .panel-title-icon {
-              width: 4px;
-              height: 14px;
-              background: linear-gradient(180deg, #22d3ee, #06b6d4);
-              border-radius: 2px;
-              box-shadow: 0 0 10px rgba(34, 211, 238, 0.5);
-            }
-
-            .panel-title {
-              color: #fff;
-              font-size: 0.875rem;
-              font-weight: 600;
-              display: flex;
-              align-items: center;
-              gap: 0.5rem;
-              text-shadow: 0 0 10px rgba(34, 211, 238, 0.3);
-            }
-
-            .panel-subtitle {
-              color: rgba(255, 255, 255, 0.5);
-              font-size: 0.625rem;
-              margin-left: 0.5rem;
-            }
-          }
-
-          .chart-height {
-            flex: 1;
-            min-height: 0;
-          }
-
-          .stats-row {
-            display: flex;
-            gap: 0.75rem;
-            margin-bottom: 0.5rem;
-
-            .stat-box {
-              flex: 1;
-              padding: 0.5rem;
-              background: rgba(34, 211, 238, 0.1);
-              border: 1px solid rgba(34, 211, 238, 0.2);
-              border-radius: 0.5rem;
-
-              .stat-label {
-                font-size: 0.625rem;
-                color: rgba(255, 255, 255, 0.6);
-                margin-bottom: 0.25rem;
-              }
-
-              .stat-value {
-                font-size: 1rem;
-                font-weight: 700;
-                color: #22d3ee;
-                text-shadow: 0 0 10px rgba(34, 211, 238, 0.5);
-
-                &.stat-value-cyan {
-                  color: #22d3ee;
-                }
-
-                &.stat-value-amber {
-                  color: #f59e0b;
-                }
-              }
-            }
-          }
-        }
+      i {
+        margin-left: 3px;
+        font-style: normal;
+        font-size: 10px;
+        color: var(--ds-text-4);
       }
 
-      .panel-center {
-        width: 1px;
-        flex: 1;
-
-        .center-content {
-          text-align: center;
-
-          .center-emoji {
-            font-size: 2.25rem;
-            margin-bottom: 1rem;
-          }
-
-          .center-text-primary {
-            font-size: 1.125rem;
-            color: rgba(255, 255, 255, 0.8);
-          }
-
-          .center-text-secondary {
-            font-size: 0.875rem;
-            color: rgba(255, 255, 255, 0.5);
-            margin-top: 0.5rem;
-          }
-        }
-      }
-
-      .panel-right {
-        width: 20%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        gap: 0.75rem;
-        z-index: 40;
-        padding-right: 1rem;
-
-        .panel-card {
-          background: linear-gradient(
-            135deg,
-            rgba(13, 42, 67, 0.8) 0%,
-            rgba(20, 64, 101, 0.6) 50%,
-            rgba(13, 42, 67, 0.8) 100%
-          );
-          border: 1px solid rgba(34, 211, 238, 0.3);
-          border-radius: 0.75rem;
-          backdrop-filter: blur(20px);
-          position: relative;
-          flex: 1;
-          padding: 0.875rem;
-          min-height: 8rem;
-          animation: panelAnim 0.5s ease-out forwards;
-          opacity: 0;
-          display: flex;
-          flex-direction: column;
-          box-shadow:
-            0 0 30px rgba(34, 211, 238, 0.15),
-            inset 0 0 30px rgba(34, 211, 238, 0.05);
-
-          &::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.6), transparent);
-          }
-
-          &::after {
-            content: '';
-            position: absolute;
-            top: -1px;
-            left: -1px;
-            right: -1px;
-            bottom: -1px;
-            border-radius: 0.75rem;
-            border: 1px solid transparent;
-            background: linear-gradient(rgba(34, 211, 238, 0.3), rgba(34, 211, 238, 0.1)) border-box;
-            mask:
-              linear-gradient(#fff 0 0) padding-box,
-              linear-gradient(#fff 0 0);
-            mask-composite: exclude;
-            pointer-events: none;
-          }
-
-          .panel-header {
-            display: flex;
-            align-items: center;
-            margin-bottom: 0.5rem;
-
-            .panel-title-icon {
-              width: 4px;
-              height: 14px;
-              background: linear-gradient(180deg, #22d3ee, #06b6d4);
-              border-radius: 2px;
-              box-shadow: 0 0 10px rgba(34, 211, 238, 0.5);
-            }
-
-            .panel-title {
-              color: #fff;
-              font-size: 0.875rem;
-              font-weight: 600;
-              display: flex;
-              align-items: center;
-              gap: 0.5rem;
-              text-shadow: 0 0 10px rgba(34, 211, 238, 0.3);
-            }
-
-            .panel-subtitle {
-              color: rgba(255, 255, 255, 0.5);
-              font-size: 0.625rem;
-              margin-left: 0.5rem;
-            }
-          }
-
-          .chart-height {
-            flex: 1;
-            min-height: 0;
-          }
-        }
+      &.is-warn {
+        color: var(--ds-warn);
       }
     }
+  }
 
-    .bottom-nav {
-      display: flex;
-      justify-content: center;
-      gap: 2.5rem;
-      z-index: 100;
-      padding-bottom: 1.25rem;
+  .ds-header__side {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
 
-      .nav-item {
-        color: rgba(255, 255, 255, 0.6);
-        font-size: 0.875rem;
-        cursor: pointer;
-        transition: all 0.3s ease;
-        padding: 0.5rem 1rem;
-        border-radius: 1.25rem;
-        border: 1px solid rgba(34, 211, 238, 0.3);
-        background: rgba(13, 42, 67, 0.6);
+  .ds-clock {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    letter-spacing: 0.06em;
+    color: var(--ds-text-2);
 
-        &:hover,
-        &.active {
-          color: #fff;
-          background: rgba(34, 211, 238, 0.3);
-          box-shadow: 0 0 20px rgba(34, 211, 238, 0.3);
-        }
-      }
+    i {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--ds-ok);
+      animation: ds-pulse 2s ease-in-out infinite;
     }
+  }
+
+  @keyframes ds-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ds-clock i {
+      animation: none;
+    }
+  }
+
+  /* ---------- 主体三列：宽度刻意不等分 ---------- */
+  .ds-main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 384px 1fr 430px;
+    gap: 14px;
+  }
+
+  .ds-col {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .p-fill {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .p-health {
+    flex: none;
+    height: 196px;
+  }
+
+  .p-time {
+    flex: none;
+    height: 158px;
+  }
+
+  .p-detail {
+    flex: none;
+    height: 246px;
+  }
+
+  .p-rank {
+    flex: none;
+    height: 254px;
   }
 </style>

@@ -114,7 +114,7 @@ export const PLANETS = [
     textures: { surface: 'mars' },
     description: '表面富含氧化铁而呈红色，拥有太阳系最高的火山与最长的峡谷。',
     // 数据大屏页
-    page: { path: '/bigScreen', title: '数据大屏', desc: '气象监测可视化大屏' },
+    page: { path: '/bigScreen', title: '数据大屏', desc: '数据中心运维监控大屏' },
   },
   {
     id: 'jupiter',

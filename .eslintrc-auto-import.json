@@ -63,7 +63,6 @@
     "mapWritableState": true,
     "markRaw": true,
     "mathUtils": true,
-    "mockApi": true,
     "mockWebSocket": true,
     "nextTick": true,
     "notEmptyValue": true,
