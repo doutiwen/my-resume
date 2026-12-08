@@ -110,6 +110,77 @@ export default {
           ],
         },
       },
+      {
+        id: 'box3',
+        type: 'LcBox',
+        version: 1,
+        props: {},
+        style: { padding: 16, background: '#f6fbf7', radius: 10 },
+        events: [],
+        slots: {
+          default: [
+            {
+              id: 't6',
+              type: 'LcText',
+              version: 1,
+              props: { text: '循环 + 条件：一份配置渲染整列，超额的再单独标记' },
+              style: { fontSize: 14, color: '#1a7f37' },
+              events: [],
+            },
+            {
+              // 节点级循环：list 是表达式，data 是它自己的静态数据源
+              id: 'rows',
+              type: 'LcBox',
+              version: 1,
+              props: {},
+              style: { padding: 10, background: '#ffffff', radius: 8 },
+              events: [],
+              data: {
+                kind: 'static',
+                name: 'orders',
+                value: [
+                  { id: 'A-1001', name: '订单 A', amount: 1280 },
+                  { id: 'A-1002', name: '订单 B', amount: 860 },
+                ],
+              },
+              repeat: { list: 'data', itemName: 'row', indexName: 'i', keyField: 'id' },
+              slots: {
+                default: [
+                  {
+                    id: 'rowText',
+                    type: 'LcText',
+                    version: 1,
+                    props: { text: '{{ row.name }} · 金额 {{ row.amount }}' },
+                    style: { fontSize: 14, color: '#1f2328' },
+                    events: [],
+                  },
+                  {
+                    // 条件容器：row 来自外层循环，条件成立才渲染内部节点
+                    id: 'rowFlag',
+                    type: 'LcIf',
+                    version: 1,
+                    props: { when: 'row.amount > 1000' },
+                    style: {},
+                    events: [],
+                    slots: {
+                      default: [
+                        {
+                          id: 'rowFlagText',
+                          type: 'LcText',
+                          version: 1,
+                          props: { text: '大额订单：{{ row.id }} 已标记' },
+                          style: { fontSize: 12, color: '#b45309' },
+                          events: [],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
     ],
   },
 };

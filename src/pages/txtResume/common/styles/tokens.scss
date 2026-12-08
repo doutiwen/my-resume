@@ -1,0 +1,136 @@
+/**
+ * 屏幕视图设计 token
+ *
+ * 全部挂在 .resume-page 上，子组件通过 var() 继承取值；
+ * 组件内不再出现任何字号、间距、颜色的硬编码，改风格只改这里。
+ */
+
+.resume-page {
+  // ---------- 颜色：墨黑底 + 单一朱砂强调色 ----------
+  --rp-bg: #0b0b0d;
+  --rp-bg-soft: #101013;
+  --rp-surface: #141418;
+  --rp-surface-2: #1a1a1f;
+  --rp-line: rgba(240, 238, 232, 0.12);
+  --rp-line-2: rgba(240, 238, 232, 0.24);
+  --rp-text: #f0eee8;
+  --rp-text-2: #a8a69f;
+  --rp-text-3: #6d6b66;
+  --rp-accent: #e4573d;
+  --rp-accent-soft: rgba(228, 87, 61, 0.14);
+  --rp-accent-line: rgba(228, 87, 61, 0.45);
+  // 3D 场景只吃实色，避免 rgba 在 THREE.Color 里丢失透明度语义
+  --rp-line-solid: #2e2e34;
+
+  // ---------- 字体：系统栈，不依赖 webfont ----------
+  --rp-font-sans: 'Inter', 'SF Pro Text', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei',
+    system-ui, sans-serif;
+  --rp-font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  // ---------- 字号阶梯 ----------
+  --rp-fs-name: clamp(3rem, 7.2vw, 6.5rem);
+  --rp-fs-chapter: clamp(1.75rem, 3.2vw, 2.75rem);
+  --rp-fs-title: 1.125rem;
+  --rp-fs-body: 0.9375rem;
+  --rp-fs-meta: 0.8125rem;
+  --rp-fs-tag: 0.75rem;
+
+  // ---------- 行高 ----------
+  --rp-lh-tight: 1.1;
+  --rp-lh-normal: 1.75;
+
+  // ---------- 间距（8 基数）----------
+  --rp-1: 4px;
+  --rp-2: 8px;
+  --rp-3: 12px;
+  --rp-4: 16px;
+  --rp-5: 24px;
+  --rp-6: 32px;
+  --rp-7: 48px;
+  --rp-8: 64px;
+  --rp-9: 96px;
+
+  // ---------- 动效 ----------
+  --rp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --rp-dur-1: 200ms;
+  --rp-dur-2: 400ms;
+  --rp-dur-3: 600ms;
+
+  // ---------- 内容栅格 ----------
+  --rp-content: 1180px;
+  --rp-measure: 38em;
+
+  position: relative;
+  min-height: 100vh;
+  background: var(--rp-bg);
+  color: var(--rp-text);
+  font-family: var(--rp-font-sans);
+  font-size: var(--rp-fs-body);
+  line-height: var(--rp-lh-normal);
+  -webkit-font-smoothing: antialiased;
+
+  // 页面内的排版基线：重置全局 body 的居中与默认颜色
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  ul,
+  li {
+    margin: 0;
+  }
+
+  ul,
+  li {
+    list-style: none;
+    padding: 0;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  button {
+    font-family: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: var(--rp-accent);
+    color: #fff;
+  }
+}
+
+/* 章节入场：由 v-reveal 指令一次性触发，不重复播放 */
+.resume-page .reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity var(--rp-dur-3) var(--rp-ease),
+    transform var(--rp-dur-3) var(--rp-ease);
+}
+
+.resume-page .reveal.is-revealed {
+  opacity: 1;
+  transform: none;
+}
+
+/* 系统偏好减少动效时，一切位移与淡入直接落位 */
+@media (prefers-reduced-motion: reduce) {
+  .resume-page .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* 打印时解除应用外壳的固定高度，否则整份文档可能只输出一屏 */
+@media print {
+  .my-resume-app {
+    height: auto !important;
+  }
+}

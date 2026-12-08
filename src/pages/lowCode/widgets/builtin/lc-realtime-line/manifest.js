@@ -38,6 +38,8 @@ export default defineManifest({
       control: CONTROL.INPUT,
     },
   ],
+  // channel 是组件内部订阅的消息通道，声明后静态分析不会把它当成无人接收的死通道
+  analysis: { channels: [{ prop: 'channel', mode: 'subscribe' }] },
   defaultProps: () => ({
     windowSize: 30,
     interval: 2000,

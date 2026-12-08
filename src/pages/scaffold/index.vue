@@ -87,10 +87,12 @@
         :project="project"
         :diff="hasDiff ? diff : null"
         :preset-name="presetName"
+        :downloading="downloading"
         @open-checks="openDrawer('checks')"
         @open-rules="openDrawer('rules')"
         @copy="copyCommand"
         @share="shareLink"
+        @download="downloadZip"
         @back="backToLanding"
       />
     </template>
@@ -151,6 +153,7 @@
   const activeTab = ref('tree');
   const drawer = ref(null);
   const toast = ref('');
+  const downloading = ref(false);
   let toastTimer = null;
 
   const initial = resolveSelections(MINIMAL_SELECTIONS).selections;
@@ -303,6 +306,21 @@
   function shareLink() {
     syncUrl();
     copyText(window.location.href, '分享链接已复制');
+  }
+
+  // 下载压缩包：动态加载打包模块，避免 ZIP 逻辑进入首屏 chunk
+  async function downloadZip() {
+    if (downloading.value) return;
+    downloading.value = true;
+    try {
+      const { downloadProject } = await import('./common/utils/download.js');
+      const result = await downloadProject(project.value);
+      showToast(`已生成 ${result.files} 个文件的压缩包`);
+    } catch (error) {
+      showToast('打包失败，请重试');
+    } finally {
+      downloading.value = false;
+    }
   }
 
   function syncUrl() {

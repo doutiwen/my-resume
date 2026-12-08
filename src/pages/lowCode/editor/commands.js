@@ -146,6 +146,27 @@ export function createCommands(store, history) {
       run(command);
     },
 
+    // 更新循环配置（repeat）：传 null 表示取消循环
+    updateRepeat(nodeId, repeat) {
+      const node = store.getNode(nodeId);
+      if (!node) return;
+      const before = node.repeat;
+      const apply = (value) =>
+        store.commit((doc) => {
+          const target = findNode(doc, nodeId)?.node;
+          if (!target) return [];
+          if (value) target.repeat = value;
+          else delete target.repeat;
+          return [nodeId];
+        });
+      run({
+        label: repeat ? '配置循环' : '取消循环',
+        mergeKey: `repeat:${nodeId}`,
+        undo: () => apply(before),
+        redo: () => apply(repeat),
+      });
+    },
+
     // 批量删除：跳过根节点与被其它选中项包含的子节点
     removeNodes(ids) {
       const rootId = store.root.id;

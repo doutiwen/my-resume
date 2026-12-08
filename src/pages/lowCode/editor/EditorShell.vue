@@ -19,6 +19,8 @@
       <el-button size="small" @click="logVisible = true">日志({{ eventLog.items.length }})</el-button>
       <el-button size="small" @click="historyVisible = true">历史({{ history.meta.undoCount }})</el-button>
       <el-button size="small" @click="perfVisible = true">性能</el-button>
+      <el-button size="small" @click="lintVisible = true">诊断({{ lintCount }})</el-button>
+      <el-button size="small" @click="flowVisible = true">数据流</el-button>
       <el-button size="small" @click="restoreSample">示例</el-button>
       <el-button size="small" @click="clearCanvas">清空</el-button>
       <span class="editor__saved">{{ savedLabel }}</span>
@@ -86,6 +88,21 @@
 
     <PerfPanel v-model:visible="perfVisible" :store="store" />
 
+    <LintPanel
+      v-model:visible="lintVisible"
+      :store="store"
+      :commands="commands"
+      :selection="selection"
+      :registry="registry"
+    />
+
+    <FlowPanel
+      v-model:visible="flowVisible"
+      :store="store"
+      :selection="selection"
+      :registry="registry"
+    />
+
     <Tour :visible="tourVisible" @done="finishTour" />
   </div>
 </template>
@@ -100,6 +117,7 @@ import { dispatchAction } from '../core/action';
 import { perf } from '../core/perf';
 import { eventLog } from '../core/event-log';
 import { DOC_VERSION, createId, normalizeNode } from '../core/index.js';
+import { lint } from '../core/analyzer';
 import { cloneWithNewIds, walk } from '../core/tree';
 import basicPage from '../demo/basic-page';
 import { createEmptyPage } from '../demo/empty-page';
@@ -109,6 +127,8 @@ import HistoryPanel from './HistoryPanel.vue';
 import Inspector from './Inspector.vue';
 import JsonDrawer from './JsonDrawer.vue';
 import LayerPanel from './LayerPanel.vue';
+import LintPanel from './LintPanel.vue';
+import FlowPanel from './FlowPanel.vue';
 import Palette from './Palette.vue';
 import PerfPanel from './PerfPanel.vue';
 import Toolbar from './Toolbar.vue';
@@ -144,6 +164,8 @@ const jsonVisible = ref(false);
 const logVisible = ref(false);
 const historyVisible = ref(false);
 const perfVisible = ref(false);
+const lintVisible = ref(false);
+const flowVisible = ref(false);
 const tourVisible = ref(false);
 
 // 动作由内核派发，组件不直接改文档
@@ -203,6 +225,11 @@ const savedAt = ref(0);
 const savedLabel = computed(() =>
   savedAt.value ? `已保存 ${new Date(savedAt.value).toLocaleTimeString()}` : '尚未保存',
 );
+// 工具栏直接显示诊断条数：改坏引用关系时立刻可见
+const lintCount = computed(() => {
+  void store.meta.version;
+  return lint(store.root, { registry: props.registry }).issues.length;
+});
 let saveTimer = null;
 watch(
   () => store.meta.version,
@@ -279,7 +306,11 @@ function onExportCommand(command) {
     return;
   }
   if (command === 'vue') {
-    downloadText('Page.vue', generateVueSFC(store.root), 'text/plain;charset=utf-8');
+    downloadText(
+      'Page.vue',
+      generateVueSFC(store.root, { evaluate: context.evaluate }),
+      'text/plain;charset=utf-8',
+    );
     ElMessage.success('Vue 组件已导出');
     return;
   }

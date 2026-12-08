@@ -24,12 +24,14 @@ src/pages/lowCode/
 │   ├── document.js           # DocumentStore：文档仓库、提交、按节点订阅、版本号
 │   ├── tree.js               # 树操作：查找/插入/删除/移动/克隆（含 id 重分配）
 │   ├── Renderer.js           # 渲染入口，遍历根节点
-│   ├── RenderNode.js         # 渲染单元：单节点订阅、数据源加载、容器插槽
+│   ├── RenderNode.js         # 渲染单元：单节点订阅、数据源加载、容器插槽、循环展开
+│   ├── local-scope.js        # 循环局部作用域：item/index 的合并、上下文包装与稳定 key
 │   ├── loader.js             # 组件异步加载（缓存 + 超时 + markRaw）
 │   ├── registry.js           # 组件注册表与属性控件注册表
 │   ├── manifest.js           # 组件描述定义与契约版本校验
 │   ├── validate.js           # 文档校验、节点/整树归一化
 │   ├── expression.js         # 安全表达式：取值/比较/逻辑/算术/白名单函数 + 模板插值
+│   ├── analyzer/             # 静态分析：{{ }} 抽取、节点语义收集、数据流图、Lint 规则与一键修复
 │   ├── action.js             # 动作派发：setProps/setState/navigate/emit/request
 │   ├── bus.js                # 事件总线（通道消息）
 │   ├── channel.js            # 通道命名：page:<name> / container:<id>:<name>
@@ -58,12 +60,14 @@ src/pages/lowCode/
 │   ├── JsonDrawer.vue        # 文档 JSON 查看/导入
 │   ├── HistoryPanel.vue      # 操作历史面板
 │   ├── PerfPanel.vue         # 渲染性能面板
+│   ├── LintPanel.vue         # DSL 诊断面板：规则命中、节点定位、一键修复
+│   ├── FlowPanel.vue         # 数据流面板：上下游、影响面与画布高亮
 │   ├── EventLogPanel.vue     # 事件日志面板
 │   ├── Tour.vue              # 四步新手引导
 │   └── controls/             # 属性控件：动作编辑器、事件列表、数据源
 ├── widgets/                  # 组件实现
 │   ├── index.js              # 内置组件 provider（与远端组件同一协议）
-│   ├── builtin/              # LcPage / LcBox / LcText / LcButton / LcDataView
+│   ├── builtin/              # LcPage / LcBox / LcIf / LcText / LcButton / LcDataView 等
 │   └── planned/              # 待开发组件提示词（只有 txt，无实现代码）
 ├── demo/                     # 示例文档与空白页模板
 └── core/__tests__、editor/__tests__  # 单元回归
@@ -80,6 +84,7 @@ src/pages/lowCode/
   style,   // 样式（可含 positionMode: 'free' 与 x/y 做自由定位）
   events,  // [{ on: 'click' | 'message:<通道>', actions: [...] }]
   data,    // { kind: 'static' | 'expr' | 'http', ... } 数据源绑定
+  repeat,  // { list, itemName, indexName, keyField }，list 是表达式，用于节点级循环
   meta,    // { name, locked, hidden }，仅编辑期使用，导出时剔除
   slots,   // { default: [子节点] }，仅容器组件拥有
   state    // 仅根节点：页面初始状态
@@ -100,7 +105,17 @@ src/pages/lowCode/
 （`len / upper / lower / number / string / round / floor / ceil / abs / min / max / join`）。
 拒绝 `window / document / constructor / __proto__` 等标识符，拒绝非白名单函数调用，长度上限 500，解析失败按降级处理。
 
-### 3. 事件与消息
+### 3. 循环与条件渲染
+- **节点级循环**：节点上声明 `repeat: { list, itemName, indexName, keyField }`，`list` 是表达式（如 `data`、`sources.rows`）。
+  预览态按数组逐份渲染，编辑态只渲染一份并标注真实份数，避免一份配置被拖成几十个节点。
+- **局部作用域**：`item / index` 通过包装运行时上下文下发，模板插值、条件求值、动作参数共用同一条作用域链；
+  组件完全不需要感知变量来自循环，`{{ row.name }}` 在属性、事件和条件里写法一致。
+- **条件容器**：`LcIf` 的 `when` 是裸表达式（不带 `{{ }}`），条件不成立时整块不渲染（子节点也不会创建）；
+  编辑态始终展开并显示条件，保证子节点可选中。
+- **静态分析同源**：循环变量会在分析阶段进入作用域栈，子节点里的 `item` 不会被误报成未定义；
+  `data` 视为节点局部变量，不会污染全局数据流图。
+
+### 4. 事件与消息
 `dispatchAction` 把动作翻译成文档变更、状态写入或消息；消息支持两种作用域：
 
 - `page:<name>`：全页广播（裸名等价于 page）
@@ -108,7 +123,19 @@ src/pages/lowCode/
 
 消息可携带值，动作参数里用 `{{ event.value }}` 读取；嵌套深度上限 8，避免互相触发成环。
 
-### 4. 编辑能力
+### 5. DSL 诊断与数据流
+- **同一张引用图**：`analyzer/graph.js` 把节点与 `state / sources / event / 通道 / 裸变量` 拼成有向图，
+  读边指向节点、写边来自节点，`byRef` 按引用聚合生产方与消费方，诊断与面板都复用这份结果。
+- **组件可声明内部通道**：manifest 里的 `analysis.channels` 告诉分析器"这个属性是组件自己订阅的通道"，
+  实时折线这类组件因此不会被误判成死通道。
+- **诊断规则**：表达式语法、悬空 `target`、未定义状态、不存在的数据源、数据源重名、
+  死通道 / 孤儿通道、未知变量；每条问题都带文档路径，点击可定位到画布节点。
+- **一键修复**：只处理结果确定的项——移除失效动作、补齐状态初始值、把坏模板降级为纯文本；
+  修复结果整份替换文档，因此可以用「撤销」回退。
+- **数据流面板**：左侧列组件与数据引用，右侧展示"数据来自 / 数据流向 / 受影响组件"，
+  并能在画布中一次性选中整条影响链，适合排查"改了这里会牵连谁"。
+
+### 6. 编辑能力
 - 拖拽：画布内移动、组件库拖入、插入位置提示
 - 自由定位：拖动 + 边缘/中心吸附 6px + 对齐辅助线
 - 选择：单选、Ctrl 多选、空白区框选（父级命中即止）
@@ -116,21 +143,23 @@ src/pages/lowCode/
 - 右键菜单：复制/剪切/粘贴/删除/锁定/隐藏/上移/下移，按节点状态禁用
 - 缩放：50% ~ 160%
 
-### 5. 历史
+### 7. 历史
 命令式撤销栈：`undo / redo`，连续输入 600ms 内按 `mergeKey` 合并，上限 60 条；
 `jumpTo(index)` 支持一步跳到任意历史位置，未执行的操作保留为可重做。
 
-### 6. 数据源
+### 8. 数据源
 三种绑定：静态值、表达式、HTTP 请求。解析结果同时写入节点与 `sources`，
 其他节点可用 `{{ sources.xxx }}` 引用；HTTP 有加载/成功/失败三态，失败只影响当前节点。
 
-### 7. 导出
-- **可运行 HTML**：内联文档、运行时、样式与表达式解析器，隐藏节点被剔除，数据源绑定转为运行时加载
-- **Vue 单文件组件**：静态模板 + 内联样式，可直接放进 Vue 项目
+### 9. 导出
+- **可运行 HTML**：内联文档、运行时、样式与表达式解析器，隐藏节点被剔除，数据源绑定转为运行时加载；
+  循环与条件在导出页里同样是运行时求值，行为与编辑器一致
+- **Vue 单文件组件**：静态模板 + 内联样式，可直接放进 Vue 项目；循环按导出时数据固化成 `v-for` 常量，
+  条件按导出时求值保留或省略（静态导出无法跟随运行时数据）
 - **schema JSON**：导出前跑一遍文档校验，附带问题数量提示
 - **预览页**：`/lowcodePreview` 读取本地已保存文档独立运行
 
-### 8. 持久化与入口
+### 10. 持久化与入口
 - `lc-document-v1`：自动保存画布（300ms 防抖），加载时先校验，坏数据回落到示例页
 - `lc-visited`：访问过编辑器后，下次直接进编辑器
 - `lc-tour-done`：新手引导只出现一次
@@ -147,6 +176,10 @@ src/pages/lowCode/
 7. **可扩展的组件协议**：组件通过 manifest 描述属性、默认值、分组、容器插槽与契约版本，
    远端组件与内置组件走同一套 provider 协议。
 8. **首次使用有引导**：门面页 → 意图演示（单节点更新 / 零依赖导出）→ 四步引导 → 六步脚本演示，层层递进。
+9. **循环与条件是一等公民**：写在节点上的 `repeat` 与 `LcIf` 条件容器，让"一份配置渲染 N 份"成为文档结构的一部分，
+   而不是靠组件内部再实现一套循环；同一份作用域规则贯穿渲染、动作与静态分析。
+10. **把"改坏引用"变成可诊断的问题**：诊断不只校验 JSON 结构，而是读引用图找出死通道、悬空动作、
+    未定义状态，并提供可撤销的一键修复；数据流面板再把影响面直接点亮到画布上。
 
 ## 六、扩展方式
 
@@ -168,6 +201,6 @@ manifest 的 `propsSchema` 里用 `CONTROL` 常量引用即可。
 
 ```bash
 npm run dev    # 本地开发
-npm test       # 单元回归（内核表达式、校验、命令、导出、通信、剪贴板、历史、性能）
+npm test       # 单元回归（内核表达式、校验、静态分析、诊断修复、命令、导出、通信、剪贴板、历史、性能）
 npm run build  # 生产构建
 ```

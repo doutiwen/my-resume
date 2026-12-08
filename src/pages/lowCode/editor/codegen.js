@@ -84,6 +84,7 @@ body{margin:0;padding:24px;background:#eef1f5;font-family:'PingFang SC','Microso
 #lc-root{max-width:880px;margin:0 auto}
 .lc-page{box-sizing:border-box;width:100%;position:relative}
 .lc-box{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;position:relative}
+.lc-if{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;position:relative}
 .lc-text{display:inline-block;line-height:1.6;white-space:pre-wrap}
 .lc-button{align-self:flex-start;padding:8px 16px;border:1px solid transparent;border-radius:6px;font-size:14px;line-height:1.4;cursor:pointer;background:#1677ff;color:#fff}
 .lc-button:hover{opacity:.86}
@@ -113,6 +114,18 @@ ${EXPRESSION_RUNTIME}
     var out = {};
     Object.keys(payload || {}).forEach(function (key) {
       out[key] = resolve(payload[key], scope);
+    });
+    return out;
+  }
+
+  // 作用域合并：后者覆盖前者，用于叠加循环的 item/index
+  function mergeScope(base, extra) {
+    var out = {};
+    Object.keys(base || {}).forEach(function (key) {
+      out[key] = base[key];
+    });
+    Object.keys(extra || {}).forEach(function (key) {
+      out[key] = extra[key];
     });
     return out;
   }
@@ -204,14 +217,38 @@ ${EXPRESSION_RUNTIME}
     return '暂无数据';
   }
 
-  function build(node) {
-    var scope = { data: node.__data || null, state: STATE, sources: SOURCES };
+  function build(node, parentScope) {
+    // 作用域逐层合并：外层循环的 item 对内层节点同样可见
+    var scope = mergeScope({ data: node.__data || null, state: STATE, sources: SOURCES }, parentScope);
+    var repeat = node.repeat;
+    if (!repeat || !repeat.list) return buildOne(node, scope);
+
+    var list = [];
+    try {
+      list = evaluate(repeat.list, scope);
+    } catch (error) {
+      console.warn('[lc] 循环表达式求值失败', repeat.list, error);
+    }
+    if (!Array.isArray(list)) list = [];
+
+    // 用文档片段承载多份，父级 appendChild 时自动铺开
+    var frag = document.createDocumentFragment();
+    list.forEach(function (item, index) {
+      var local = {};
+      local[repeat.itemName || 'item'] = item;
+      local[repeat.indexName || 'index'] = index;
+      frag.appendChild(buildOne(node, mergeScope(scope, local)));
+    });
+    return frag;
+  }
+
+  function buildOne(node, scope) {
     var kids = children(node);
 
     if (node.type === 'LcPage') {
       var page = el('section', 'lc-page', node.style);
       kids.forEach(function (child) {
-        var childEl = build(child);
+        var childEl = build(child, scope);
         if (childEl) page.appendChild(childEl);
       });
       return page;
@@ -219,10 +256,30 @@ ${EXPRESSION_RUNTIME}
     if (node.type === 'LcBox') {
       var box = el('div', 'lc-box', node.style);
       kids.forEach(function (child) {
-        var childEl = build(child);
+        var childEl = build(child, scope);
         if (childEl) box.appendChild(childEl);
       });
       return box;
+    }
+    if (node.type === 'LcIf') {
+      // 条件不成立时整块不渲染，子节点也不会被创建
+      var show = true;
+      var when = (node.props && node.props.when) || '';
+      if (String(when).trim()) {
+        try {
+          show = Boolean(evaluate(when, scope));
+        } catch (error) {
+          show = true;
+        }
+      }
+      var block = el('div', 'lc-if', node.style);
+      if (show) {
+        kids.forEach(function (child) {
+          var childEl = build(child, scope);
+          if (childEl) block.appendChild(childEl);
+        });
+      }
+      return block;
     }
     if (node.type === 'LcText') {
       return el('span', 'lc-text', node.style, resolve(node.props && node.props.text, scope));
@@ -230,7 +287,8 @@ ${EXPRESSION_RUNTIME}
     if (node.type === 'LcButton') {
       var button = el('button', 'lc-button', node.style, resolve(node.props && node.props.text, scope));
       button.addEventListener('click', function () {
-        runActions(node);
+        // 传入本份数据的作用域，循环体内的动作参数才能取到 item
+        runActions(node, scope);
       });
       return button;
     }
@@ -247,19 +305,19 @@ ${EXPRESSION_RUNTIME}
     rootEl.appendChild(build(DOC));
   }
 
-  function runActions(sourceNode, eventPayload) {
+  function runActions(sourceNode, baseScope) {
     (sourceNode.events || []).forEach(function (binding) {
       if (binding.on !== 'click') return;
       (binding.actions || []).forEach(function (action) {
-        exec(action, sourceNode, eventPayload, 0);
+        exec(action, sourceNode, null, 0, baseScope);
       });
     });
   }
 
-  function exec(op, sourceNode, eventPayload, depth) {
+  function exec(op, sourceNode, eventPayload, depth, baseScope) {
     if (!op || !op.type) return;
     if (depth > 8) return;
-    var scope = { event: eventPayload || {}, state: STATE, sources: SOURCES };
+    var scope = mergeScope({ event: eventPayload || {}, state: STATE, sources: SOURCES }, baseScope);
 
     if (op.type === 'setProps') {
       var target = findNode(op.target || sourceNode.id);
@@ -331,7 +389,7 @@ ${EXPRESSION_RUNTIME}
 
     targets.forEach(function (item) {
       (item.binding.actions || []).forEach(function (action) {
-        exec(action, item.node, detail, (depth || 0) + 1);
+        exec(action, item.node, detail, (depth || 0) + 1, null);
       });
     });
   }
@@ -396,52 +454,105 @@ ${runtimeScript(data)}
 </html>`;
 }
 
-// 递归生成静态 Vue 模板
-function buildTemplate(node, depth = 1) {
+// 静态导出时求值：拿不到真实数据就按空处理，宁可少渲染也不产出坏模板
+function safeEvaluate(evaluate, expression, node) {
+  if (typeof evaluate !== 'function' || !expression) return undefined;
+  // sanitize 已把 data 转成 __binding，静态值在导出阶段依然可读
+  const binding = node?.__binding || node?.data;
+  try {
+    return evaluate(expression, {
+      data: binding?.kind === 'static' ? binding.value : null,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 递归生成静态 Vue 模板
+ * ctx：{ evaluate, consts, seq }，循环与条件在导出时求值并固化为常量
+ */
+function buildTemplate(node, depth, ctx) {
   const pad = '  '.repeat(depth);
-  const children = childrenOf(node);
-  const childHtml = children
-    .map((child) => buildTemplate(child, depth + 1))
-    .filter(Boolean)
-    .join('\n');
   const style = styleString(node.style);
   const styleAttr = style ? ` style="${escapeHtml(style)}"` : '';
+  const attrs = [];
+
+  // 循环：静态模板无法跟随运行时数据，按导出时的列表固化成 v-for 常量
+  const repeat = node.repeat && String(node.repeat.list || '').trim() ? node.repeat : null;
+  if (repeat) {
+    const itemName = repeat.itemName || 'item';
+    const indexName = repeat.indexName || 'index';
+    const list = safeEvaluate(ctx.evaluate, repeat.list, node);
+    const constName = `REPEAT_${(ctx.seq += 1)}`;
+    ctx.consts.push(`const ${constName} = ${JSON.stringify(Array.isArray(list) ? list : [])};`);
+    attrs.push(`v-for="(${itemName}, ${indexName}) in ${constName}"`);
+    // key 优先用业务字段，缺失时退回下标
+    attrs.push(`:key="${repeat.keyField ? `${itemName}.${repeat.keyField}` : indexName}"`);
+  }
+  const loopAttr = attrs.length ? ` ${attrs.join(' ')}` : '';
+
+  const children = childrenOf(node);
+  const childHtml = children
+    .map((child) => buildTemplate(child, depth + 1, ctx))
+    .filter(Boolean)
+    .join('\n');
 
   if (node.type === 'LcPage' || node.type === 'LcBox') {
     const tag = node.type === 'LcPage' ? 'section' : 'div';
     const cls = node.type === 'LcPage' ? 'lc-page' : 'lc-box';
-    return `${pad}<${tag} class="${cls}"${styleAttr}>\n${childHtml}\n${pad}</${tag}>`;
+    return `${pad}<${tag} class="${cls}"${styleAttr}${loopAttr}>\n${childHtml}\n${pad}</${tag}>`;
+  }
+  if (node.type === 'LcIf') {
+    // 条件在导出时求值：成立就保留内容，不成立直接省略整块
+    const when = String(node.props?.when || '').trim();
+    const result = when ? safeEvaluate(ctx.evaluate, when, node) : true;
+    if (when && result === false) {
+      return `${pad}<!-- 条件容器：导出时条件不成立，内容已省略 -->`;
+    }
+    return `${pad}<div class="lc-if"${styleAttr}${loopAttr}>\n${childHtml}\n${pad}</div>`;
   }
   if (node.type === 'LcText') {
-    return `${pad}<span class="lc-text"${styleAttr}>${escapeHtml(node.props?.text)}</span>`;
+    // 文本里的 {{ }} 本身就是 Vue 插值语法，原样输出可以保留循环字段
+    const text = String(node.props?.text ?? '');
+    const content = text.includes('{{') ? text : escapeHtml(text);
+    return `${pad}<span class="lc-text"${styleAttr}${loopAttr}>${content}</span>`;
   }
   if (node.type === 'LcButton') {
-    return `${pad}<button class="lc-button"${styleAttr}>${escapeHtml(node.props?.text)}</button>`;
+    return `${pad}<button class="lc-button"${styleAttr}${loopAttr}>${escapeHtml(
+      node.props?.text,
+    )}</button>`;
   }
   if (node.type === 'LcDataView') {
-    return `${pad}<div class="lc-data-view"${styleAttr}>${escapeHtml(
+    return `${pad}<div class="lc-data-view"${styleAttr}${loopAttr}>${escapeHtml(
       node.props?.title || '数据视图',
     )}</div>`;
   }
-  return `${pad}<div${styleAttr}>未知组件：${escapeHtml(node.type)}</div>`;
+  return `${pad}<div${styleAttr}${loopAttr}>未知组件：${escapeHtml(node.type)}</div>`;
 }
 
 /**
  * 生成 Vue 单文件组件（静态模板版，可直接放进 Vue 项目）
+ * options.evaluate 用于把循环列表与条件固化成导出时的值
  */
-export function generateVueSFC(doc) {
+export function generateVueSFC(doc, { evaluate } = {}) {
   const clean = sanitize(doc);
+  const ctx = { evaluate, consts: [], seq: 0 };
+  const template = buildTemplate(clean, 1, ctx);
+  const consts = ctx.consts.length ? `\n${ctx.consts.join('\n')}` : '';
   return `<template>
-${buildTemplate(clean)}
+${template}
 </template>
 
 <script setup>
 // 由低代码工作台导出：静态模板，样式已内联
+// 循环列表与条件在导出时已求值固化，接入真实数据后可替换为响应式来源${consts}
 </script>
 
 <style scoped>
 .lc-page { box-sizing: border-box; width: 100%; position: relative; }
 .lc-box { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; position: relative; }
+.lc-if { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; position: relative; }
 .lc-text { display: inline-block; line-height: 1.6; white-space: pre-wrap; }
 .lc-button { align-self: flex-start; padding: 8px 16px; border: 1px solid transparent; border-radius: 6px; font-size: 14px; cursor: pointer; background: #1677ff; color: #fff; }
 .lc-data-view { box-sizing: border-box; padding: 12px; background: #0f172a; color: #e2e8f0; border-radius: 8px; font-size: 12px; }

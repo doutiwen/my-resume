@@ -13,6 +13,13 @@
     </div>
 
     <div class="summary-bar__right">
+      <button
+        class="sc-btn sc-btn--primary download-btn"
+        :disabled="downloading"
+        @click="$emit('download')"
+      >
+        {{ downloading ? '打包中…' : '下载 ZIP' }}
+      </button>
       <button class="health" :class="{ 'has-error': project.errorCount }" @click="$emit('open-checks')">
         <span class="health__dot" :class="healthTone"></span>
         体检
@@ -35,9 +42,10 @@
     project: { type: Object, required: true },
     diff: { type: Object, default: null },
     presetName: { type: String, default: '' },
+    downloading: { type: Boolean, default: false },
   });
 
-  defineEmits(['open-checks', 'open-rules', 'copy', 'share', 'back']);
+  defineEmits(['open-checks', 'open-rules', 'copy', 'share', 'back', 'download']);
 
   const hasDiff = computed(() => {
     if (!props.diff) return false;
@@ -105,6 +113,11 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .download-btn:disabled {
+    cursor: progress;
+    opacity: 0.6;
   }
 
   .health {

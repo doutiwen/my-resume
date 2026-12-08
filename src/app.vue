@@ -12,6 +12,7 @@
 <style lang="scss" scoped>
   .my-resume-app {
     height: 100vh;
-    width: 100vw;
+    // 用 100% 而不是 100vw：100vw 含滚动条宽度，会在长页面上撑出横向滚动条
+    width: 100%;
   }
 </style>

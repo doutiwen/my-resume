@@ -67,6 +67,20 @@
         <el-collapse-item title="数据" name="data">
           <FieldRow :field="dataField" :model-value="node.data" @update:model-value="onData" />
         </el-collapse-item>
+
+        <el-collapse-item title="循环" name="repeat">
+          <FieldRow
+            v-for="field in visibleRepeatFields"
+            :key="field.name"
+            :field="field"
+            :model-value="repeatModel[field.name]"
+            @update:model-value="onRepeat(field, $event)"
+          />
+          <p class="inspector__tip">
+            循环数据是表达式（如 sources.rows、data），子节点里用
+            <code>{{ repeatModel.itemName }}</code> 取当前项。
+          </p>
+        </el-collapse-item>
       </el-collapse>
     </template>
   </aside>
@@ -131,6 +145,75 @@ const styleFields = computed(() =>
 );
 const eventField = { section: 'events', name: 'events', label: '事件', control: CONTROL.EVENT_LIST };
 const dataField = { section: 'data', name: 'data', label: '数据源', control: CONTROL.DATA_SOURCE };
+
+// 循环配置：list 是表达式，其余是循环体内的局部变量名
+const repeatFields = [
+  { section: 'repeat', name: 'enabled', label: '启用循环', control: CONTROL.SWITCH },
+  {
+    section: 'repeat',
+    name: 'list',
+    label: '循环数据表达式',
+    control: CONTROL.INPUT,
+    placeholder: 'sources.rows 或 data',
+    visibleWhen: { field: 'enabled', equals: true },
+  },
+  {
+    section: 'repeat',
+    name: 'itemName',
+    label: '当前项变量名',
+    control: CONTROL.INPUT,
+    placeholder: 'item',
+    visibleWhen: { field: 'enabled', equals: true },
+  },
+  {
+    section: 'repeat',
+    name: 'indexName',
+    label: '下标变量名',
+    control: CONTROL.INPUT,
+    placeholder: 'index',
+    visibleWhen: { field: 'enabled', equals: true },
+  },
+  {
+    section: 'repeat',
+    name: 'keyField',
+    label: 'key 字段（保证重排稳定）',
+    control: CONTROL.INPUT,
+    placeholder: 'id',
+    visibleWhen: { field: 'enabled', equals: true },
+  },
+];
+
+// 面板始终按"已归一化"的形状展示，缺省值不写回文档
+const repeatModel = computed(() => {
+  const repeat = node.value?.repeat;
+  return {
+    enabled: !!repeat,
+    list: repeat?.list || '',
+    itemName: repeat?.itemName || 'item',
+    indexName: repeat?.indexName || 'index',
+    keyField: repeat?.keyField || 'id',
+  };
+});
+
+const visibleRepeatFields = computed(() =>
+  repeatFields.filter((field) => isFieldVisible(field, repeatModel.value)),
+);
+
+function onRepeat(field, value) {
+  const model = repeatModel.value;
+  const next = { ...model, [field.name]: value };
+  // 关闭循环时移除整个字段，文档里不保留空配置
+  if (!next.enabled) {
+    props.commands.updateRepeat(node.value.id, null);
+    return;
+  }
+  props.commands.updateRepeat(node.value.id, {
+    list: String(next.list || '').trim(),
+    itemName: next.itemName || 'item',
+    indexName: next.indexName || 'index',
+    keyField: next.keyField || 'id',
+  });
+}
 
 // 节点级基础信息：名称、锁定、隐藏
 const metaFields = [
@@ -225,5 +308,17 @@ function removeCurrent() {
   overflow: auto;
   padding: 0 16px;
   border-top: none;
+}
+.inspector__tip {
+  margin: 0 0 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #8c959f;
+}
+.inspector__tip code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: #f2f4f7;
+  font-family: ui-monospace, Consolas, monospace;
 }
 </style>

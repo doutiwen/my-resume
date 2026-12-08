@@ -892,4 +892,15 @@ function onDrop(event) {
   color: #8c959f;
   background: #fafbfc;
 }
+/* 循环节点在编辑态只渲染一份，用标签说明真实份数 */
+.canvas :deep(.lc-node-tip--repeat) {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border: 1px dashed #b9c6d8;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #57606a;
+  background: #fafbfc;
+  font-family: ui-monospace, Consolas, monospace;
+}
 </style>

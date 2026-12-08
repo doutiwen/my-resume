@@ -103,3 +103,85 @@ describe('generateVueSFC', () => {
     expect(sfc).toContain('你好 {{ data.title }}');
   });
 });
+
+// 阶段 3：循环与条件在两种导出产物中的表现
+const repeatDoc = {
+  id: 'root',
+  type: 'LcPage',
+  version: 1,
+  props: {},
+  style: {},
+  state: { tab: 'a' },
+  events: [],
+  slots: {
+    default: [
+      {
+        id: 'rows',
+        type: 'LcBox',
+        version: 1,
+        props: {},
+        style: {},
+        events: [],
+        data: { kind: 'static', name: 'orders', value: [{ id: 'A1', name: '订单 A' }] },
+        repeat: { list: 'data', itemName: 'row', indexName: 'i', keyField: 'id' },
+        slots: {
+          default: [
+            {
+              id: 'cell',
+              type: 'LcText',
+              version: 1,
+              props: { text: '{{ row.name }}' },
+              style: {},
+              events: [],
+            },
+          ],
+        },
+      },
+      {
+        id: 'cond',
+        type: 'LcIf',
+        version: 1,
+        props: { when: 'state.tab === "a"' },
+        style: {},
+        events: [],
+        slots: {
+          default: [
+            { id: 'inside', type: 'LcText', version: 1, props: { text: '条件内容' }, style: {}, events: [] },
+          ],
+        },
+      },
+    ],
+  },
+};
+
+describe('循环与条件的导出', () => {
+  const html = generateRunnableHtml(repeatDoc);
+
+  it('可运行 HTML 带上循环与条件的运行时分支', () => {
+    expect(html).toContain('function buildOne');
+    expect(html).toContain('node.repeat');
+    expect(html).toContain("node.type === 'LcIf'");
+  });
+
+  it('Vue 静态导出把循环固化成 v-for 常量', () => {
+    const sfc = generateVueSFC(repeatDoc, {
+      evaluate: (expression, scope) => (expression === 'data' ? scope.data : 'a'),
+    });
+    expect(sfc).toContain('v-for="(row, i) in REPEAT_1"');
+    expect(sfc).toContain(':key="row.id"');
+    expect(sfc).toContain('const REPEAT_1 = [{"id":"A1","name":"订单 A"}]');
+    // 循环体里的插值保持原样，交给 Vue 解析
+    expect(sfc).toContain('{{ row.name }}');
+  });
+
+  it('条件不成立时省略整块内容', () => {
+    const sfc = generateVueSFC(repeatDoc, { evaluate: () => [] });
+    const falseSfc = generateVueSFC(repeatDoc, {
+      evaluate: (expression) => (expression === 'state.tab === "a"' ? false : []),
+    });
+    expect(falseSfc).toContain('条件不成立');
+    expect(falseSfc).not.toContain('条件内容');
+    // 求值拿不到值时不误删内容
+    expect(sfc).toContain('条件内容');
+  });
+});

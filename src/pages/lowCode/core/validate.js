@@ -4,6 +4,8 @@ import { DATA_KIND, DOC_VERSION, OP } from './constants';
 const OP_VALUES = Object.values(OP);
 const DATA_KIND_VALUES = Object.values(DATA_KIND);
 const META_KEYS = ['name', 'locked', 'hidden'];
+// 循环配置允许的键：list 必填，其余都有默认值
+const REPEAT_KEYS = ['list', 'itemName', 'indexName', 'keyField'];
 
 function isPlainObject(value) {
   return Object.prototype.toString.call(value) === '[object Object]';
@@ -15,6 +17,26 @@ function push(issues, path, message) {
 
 function warn(issues, path, message) {
   issues.push({ path, level: 'warning', message });
+}
+
+// 校验循环配置：list 是唯一必填项，变量名留空时由归一化补默认值
+function validateRepeat(repeat, path, issues) {
+  if (!isPlainObject(repeat)) {
+    push(issues, path, 'repeat 必须是对象');
+    return;
+  }
+  if (typeof repeat.list !== 'string' || !repeat.list.trim()) {
+    // 刚启用循环还没填表达式时只提示，不阻断整份文档
+    warn(issues, `${path}.list`, '循环缺少 list 表达式，暂不会展开');
+  }
+  for (const key of ['itemName', 'indexName', 'keyField']) {
+    if (repeat[key] != null && (typeof repeat[key] !== 'string' || !repeat[key].trim())) {
+      push(issues, `${path}.${key}`, `${key} 必须是非空字符串`);
+    }
+  }
+  Object.keys(repeat).forEach((key) => {
+    if (!REPEAT_KEYS.includes(key)) warn(issues, `${path}.${key}`, '未知的循环配置字段');
+  });
 }
 
 // 校验单个节点，递归检查插槽
@@ -90,6 +112,8 @@ function validateNode(node, registry, path, issues, seenIds) {
       }
     }
   }
+  // 循环配置：缺省表示不循环，一旦出现就必须合法
+  if (node.repeat != null) validateRepeat(node.repeat, `${path}.repeat`, issues);
   // 编辑器元信息只允许约定的键
   if (node.meta != null) {
     if (!isPlainObject(node.meta)) {
@@ -156,6 +180,21 @@ export function getErrors(issues) {
 }
 
 /**
+ * 归一化循环配置
+ * list 为空说明节点没有真正启用循环，直接丢弃整个字段
+ */
+export function normalizeRepeat(repeat) {
+  if (!isPlainObject(repeat)) return undefined;
+  if (typeof repeat.list !== 'string' || !repeat.list.trim()) return undefined;
+  return {
+    list: repeat.list,
+    itemName: repeat.itemName || 'item',
+    indexName: repeat.indexName || 'index',
+    keyField: repeat.keyField || 'id',
+  };
+}
+
+/**
  * 归一化节点：补默认值、保证四分区存在
  * 不丢弃已有属性，避免误删用户数据
  */
@@ -169,6 +208,7 @@ export function normalizeNode(node, manifest) {
     props: { ...defaults, ...(isPlainObject(node.props) ? node.props : {}) },
     style: { ...defaultStyle, ...(isPlainObject(node.style) ? node.style : {}) },
     events: Array.isArray(node.events) ? node.events : [],
+    repeat: normalizeRepeat(node.repeat),
     slots: isPlainObject(node.slots) ? node.slots : undefined,
   };
 }

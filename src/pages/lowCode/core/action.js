@@ -12,8 +12,17 @@ const MAX_DEPTH = 8;
  * 派发单个动作
  * op: { type, target?, payload? }
  * eventPayload: 触发本次动作的事件携带数据（消息值等）
+ * localScope: 循环体的局部变量（item/index），让动作参数能读到当前这一份数据
  */
-export function dispatchAction(op, sourceId, store, context, depth = 0, eventPayload = null) {
+export function dispatchAction(
+  op,
+  sourceId,
+  store,
+  context,
+  depth = 0,
+  eventPayload = null,
+  localScope = null,
+) {
   if (!op || !op.type) return;
   if (depth > MAX_DEPTH) {
     context?.logger?.warn?.('动作嵌套过深，已中止', op);
@@ -21,11 +30,12 @@ export function dispatchAction(op, sourceId, store, context, depth = 0, eventPay
     return;
   }
 
-  // 动作参数支持 {{ }} 取值：可读消息数据、页面状态与数据源
+  // 动作参数支持 {{ }} 取值：可读消息数据、页面状态、数据源与循环局部变量
   const scope = {
     event: eventPayload || {},
     state: context?.state || {},
     sources: context?.sources || {},
+    ...(localScope || {}),
   };
 
   switch (op.type) {
@@ -69,7 +79,7 @@ export function dispatchAction(op, sourceId, store, context, depth = 0, eventPay
       }
       const detail = { from: sourceId, value: op.payload?.value, event: eventPayload };
       if (context?.bus?.emit) context.bus.emit(channel, detail);
-      else broadcast(channel, detail, store, context, depth);
+      else broadcast(channel, detail, store, context, depth, localScope);
       pushLog({ kind: 'message', label: '发送消息', from: sourceId, target: channel });
       break;
     }
@@ -92,7 +102,7 @@ export function dispatchAction(op, sourceId, store, context, depth = 0, eventPay
           if (!channel) return;
           const detail = { from: sourceId, value: result };
           if (context?.bus?.emit) context.bus.emit(channel, detail);
-          else broadcast(channel, detail, store, context, depth);
+          else broadcast(channel, detail, store, context, depth, localScope);
         })
         .catch((error) => {
           pushLog({ kind: 'request', label: `请求失败: ${error?.message || error}`, from: sourceId, target: url });
@@ -106,7 +116,7 @@ export function dispatchAction(op, sourceId, store, context, depth = 0, eventPay
 }
 
 // 兜底广播：没有注入总线时直接扫描文档（同样遵守通道作用域）
-function broadcast(channel, detail, store, context, depth) {
+function broadcast(channel, detail, store, context, depth, localScope = null) {
   const info = normalizeChannel(channel);
   if (!info.valid) return;
 
@@ -133,18 +143,19 @@ function broadcast(channel, detail, store, context, depth) {
   for (const { node, bindings } of targets) {
     for (const binding of bindings) {
       for (const action of binding.actions || []) {
-        dispatchAction(action, node.id, store, context, depth + 1, detail);
+        dispatchAction(action, node.id, store, context, depth + 1, detail, localScope);
       }
     }
   }
 }
 
 // 触发某节点上绑定的全部事件（供渲染单元调用）
-export function triggerNodeEvent(node, eventName, store, context) {
+// localScope 来自循环体，保证同一份数据里的动作参数能取到正确的 item
+export function triggerNodeEvent(node, eventName, store, context, localScope = null) {
   const bindings = (node.events || []).filter((binding) => binding.on === eventName);
   for (const binding of bindings) {
     for (const action of binding.actions || []) {
-      dispatchAction(action, node.id, store, context, 0, { name: eventName });
+      dispatchAction(action, node.id, store, context, 0, { name: eventName }, localScope);
     }
   }
 }

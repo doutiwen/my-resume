@@ -1,5 +1,18 @@
-// 轻量表达式求值：支持取值、比较、算术与白名单函数调用，不执行任意代码，避免注入风险
+// 轻量表达式求值：先解析成语法树再求值，不执行任意代码，避免注入风险
+// 拆出 parse / evaluate 两段是为了让静态分析复用同一套语法，而不是另写一套正则去猜
+
 const MAX_LENGTH = 500;
+
+// 语法树节点类型：渲染侧按类型求值，分析侧按类型遍历
+export const AST_TYPE = Object.freeze({
+  LITERAL: 'Literal',
+  IDENTIFIER: 'Identifier',
+  MEMBER: 'Member',
+  CALL: 'Call',
+  UNARY: 'Unary',
+  BINARY: 'Binary',
+  LOGICAL: 'Logical',
+});
 
 // 禁止访问的标识符，防止通过表达式枚举宿主对象
 const FORBIDDEN = new Set([
@@ -51,6 +64,11 @@ const FUNCTIONS = {
   join: (value, sep) => (Array.isArray(value) ? value.join(sep == null ? ',' : toText(sep)) : toText(value)),
 };
 
+// 构造语法节点：统一携带源文本偏移，静态检查据此定位到具体字符
+function makeNode(type, start, rest) {
+  return { type, start, ...rest };
+}
+
 function tokenize(input) {
   const tokens = [];
   let index = 0;
@@ -67,12 +85,13 @@ function tokenize(input) {
     if (/[0-9]/.test(char) || (char === '.' && /[0-9]/.test(input[index + 1] || ''))) {
       const start = index;
       while (index < input.length && /[0-9.]/.test(input[index])) index += 1;
-      tokens.push({ type: 'number', value: Number(input.slice(start, index)) });
+      tokens.push({ type: 'number', value: Number(input.slice(start, index)), start });
       continue;
     }
 
     // 字符串
     if (char === '"' || char === "'") {
+      const start = index;
       const quote = char;
       index += 1;
       let value = '';
@@ -85,9 +104,9 @@ function tokenize(input) {
         value += input[index];
         index += 1;
       }
-      if (input[index] !== quote) throw new Error('字符串未闭合');
+      if (input[index] !== quote) throw new Error(`字符串未闭合（第 ${start + 1} 个字符）`);
       index += 1;
-      tokens.push({ type: 'string', value });
+      tokens.push({ type: 'string', value, start });
       continue;
     }
 
@@ -95,46 +114,43 @@ function tokenize(input) {
     if (/[A-Za-z_$]/.test(char)) {
       const start = index;
       while (index < input.length && /[A-Za-z0-9_$]/.test(input[index])) index += 1;
-      tokens.push({ type: 'ident', value: input.slice(start, index) });
+      tokens.push({ type: 'ident', value: input.slice(start, index), start });
       continue;
     }
 
     // 运算符
+    const start = index;
     const three = input.slice(index, index + 3);
     if (three === '===' || three === '!==') {
-      tokens.push({ type: 'op', value: three });
+      tokens.push({ type: 'op', value: three, start });
       index += 3;
       continue;
     }
     const two = input.slice(index, index + 2);
     if (['==', '!=', '>=', '<=', '&&', '||', '??'].includes(two)) {
-      tokens.push({ type: 'op', value: two });
+      tokens.push({ type: 'op', value: two, start });
       index += 2;
       continue;
     }
     // 单字符运算符，含算术与逗号（函数参数分隔）
     if ('<>+-*/%!()[],.'.includes(char)) {
-      tokens.push({ type: 'op', value: char });
+      tokens.push({ type: 'op', value: char, start });
       index += 1;
       continue;
     }
 
-    throw new Error(`非法字符: ${char}`);
+    throw new Error(`非法字符: ${char}（第 ${start + 1} 个字符）`);
   }
 
   return tokens;
 }
 
-// 递归下降解析并直接求值
-function parse(tokens, scope) {
+// 递归下降解析：只构建语法树，不做任何求值
+function parse(source) {
+  const tokens = tokenize(source);
   let pos = 0;
+
   const peek = () => tokens[pos];
-  const eat = (value) => {
-    const token = peek();
-    if (!token || token.value !== value) throw new Error(`期望 ${value}`);
-    pos += 1;
-    return token;
-  };
   const matchOp = (...ops) => {
     const token = peek();
     if (token && token.type === 'op' && ops.includes(token.value)) {
@@ -143,13 +159,21 @@ function parse(tokens, scope) {
     }
     return null;
   };
+  const eat = (value) => {
+    const token = peek();
+    if (!token || token.value !== value) throw new Error(`期望 ${value}`);
+    pos += 1;
+    return token;
+  };
+  // 当前位置：一元运算符等需要先记起点再消费 token
+  const mark = () => (peek() ? peek().start : source.length);
 
   function parseOr() {
     let left = parseAnd();
     let op = matchOp('||', '??');
     while (op) {
       const right = parseAnd();
-      left = op === '||' ? left || right : left ?? right;
+      left = makeNode(AST_TYPE.LOGICAL, left.start, { operator: op, left, right });
       op = matchOp('||', '??');
     }
     return left;
@@ -159,7 +183,7 @@ function parse(tokens, scope) {
     let left = parseEquality();
     while (matchOp('&&')) {
       const right = parseEquality();
-      left = left && right;
+      left = makeNode(AST_TYPE.LOGICAL, left.start, { operator: '&&', left, right });
     }
     return left;
   }
@@ -169,10 +193,7 @@ function parse(tokens, scope) {
     let op = matchOp('===', '!==', '==', '!=');
     while (op) {
       const right = parseRelational();
-      if (op === '===') left = left === right;
-      else if (op === '!==') left = left !== right;
-      else if (op === '==') left = left == right;
-      else left = left != right;
+      left = makeNode(AST_TYPE.BINARY, left.start, { operator: op, left, right });
       op = matchOp('===', '!==', '==', '!=');
     }
     return left;
@@ -183,10 +204,7 @@ function parse(tokens, scope) {
     let op = matchOp('>', '>=', '<', '<=');
     while (op) {
       const right = parseAdditive();
-      if (op === '>') left = left > right;
-      else if (op === '>=') left = left >= right;
-      else if (op === '<') left = left < right;
-      else left = left <= right;
+      left = makeNode(AST_TYPE.BINARY, left.start, { operator: op, left, right });
       op = matchOp('>', '>=', '<', '<=');
     }
     return left;
@@ -198,7 +216,7 @@ function parse(tokens, scope) {
     let op = matchOp('+', '-');
     while (op) {
       const right = parseMultiplicative();
-      left = op === '+' ? left + right : left - right;
+      left = makeNode(AST_TYPE.BINARY, left.start, { operator: op, left, right });
       op = matchOp('+', '-');
     }
     return left;
@@ -210,9 +228,7 @@ function parse(tokens, scope) {
     let op = matchOp('*', '/', '%');
     while (op) {
       const right = parseUnary();
-      if (op === '*') left = left * right;
-      else if (op === '/') left = left / right;
-      else left = left % right;
+      left = makeNode(AST_TYPE.BINARY, left.start, { operator: op, left, right });
       op = matchOp('*', '/', '%');
     }
     return left;
@@ -220,36 +236,40 @@ function parse(tokens, scope) {
 
   function parseUnary() {
     // 支持一元负号与正号，例如 -count、+1
+    const start = mark();
     const op = matchOp('!', '-', '+');
     if (op) {
-      const value = parseUnary();
-      if (op === '!') return !value;
-      return op === '-' ? -value : +value;
+      const argument = parseUnary();
+      return makeNode(AST_TYPE.UNARY, start, { operator: op, argument });
     }
     return parsePostfix();
   }
 
   // 属性访问：a.b / a[0]，不支持下钻函数
   function parsePostfix() {
-    let value = parsePrimary();
+    let node = parsePrimary();
     for (;;) {
       if (matchOp('.')) {
         const token = peek();
         if (!token || token.type !== 'ident') throw new Error('属性名不合法');
         pos += 1;
         if (FORBIDDEN.has(token.value)) throw new Error(`禁止访问属性: ${token.value}`);
-        value = value == null ? undefined : value[token.value];
+        node = makeNode(AST_TYPE.MEMBER, node.start, {
+          object: node,
+          property: makeNode(AST_TYPE.LITERAL, token.start, { value: token.value }),
+          computed: false,
+        });
         continue;
       }
       if (matchOp('[')) {
-        const key = parseOr();
+        const property = parseOr();
         eat(']');
-        value = value == null ? undefined : value[key];
+        node = makeNode(AST_TYPE.MEMBER, node.start, { object: node, property, computed: true });
         continue;
       }
       break;
     }
-    return value;
+    return node;
   }
 
   function parsePrimary() {
@@ -258,21 +278,23 @@ function parse(tokens, scope) {
 
     if (token.type === 'number' || token.type === 'string') {
       pos += 1;
-      return token.value;
+      return makeNode(AST_TYPE.LITERAL, token.start, { value: token.value });
     }
 
     if (token.type === 'ident') {
       pos += 1;
       if (FORBIDDEN.has(token.value)) throw new Error(`禁止使用的标识符: ${token.value}`);
-      if (token.value === 'true') return true;
-      if (token.value === 'false') return false;
-      if (token.value === 'null') return null;
-      if (token.value === 'undefined') return undefined;
+      // 字面量直接收敛成 Literal，避免分析时被当成变量引用
+      if (token.value === 'true') return makeNode(AST_TYPE.LITERAL, token.start, { value: true });
+      if (token.value === 'false') return makeNode(AST_TYPE.LITERAL, token.start, { value: false });
+      if (token.value === 'null') return makeNode(AST_TYPE.LITERAL, token.start, { value: null });
+      if (token.value === 'undefined') {
+        return makeNode(AST_TYPE.LITERAL, token.start, { value: undefined });
+      }
       // 函数调用：仅允许白名单内的内置函数，其余一律拒绝
       const next = peek();
       if (next && next.type === 'op' && next.value === '(') {
-        const fn = FUNCTIONS[token.value];
-        if (!fn) throw new Error(`不支持的函数: ${token.value}`);
+        if (!FUNCTIONS[token.value]) throw new Error(`不支持的函数: ${token.value}`);
         pos += 1;
         const args = [];
         const close = peek();
@@ -281,9 +303,9 @@ function parse(tokens, scope) {
           while (matchOp(',')) args.push(parseOr());
         }
         eat(')');
-        return fn(...args);
+        return makeNode(AST_TYPE.CALL, token.start, { name: token.value, args });
       }
-      return scope == null ? undefined : scope[token.value];
+      return makeNode(AST_TYPE.IDENTIFIER, token.start, { name: token.value });
     }
 
     if (token.type === 'op' && token.value === '(') {
@@ -302,15 +324,92 @@ function parse(tokens, scope) {
 }
 
 /**
+ * 对语法树求值
+ * 作用域只读，可调用的函数限定在白名单内
+ */
+export function evaluateAst(ast, scope = {}) {
+  if (!ast) return undefined;
+
+  switch (ast.type) {
+    case AST_TYPE.LITERAL:
+      return ast.value;
+
+    case AST_TYPE.IDENTIFIER:
+      return scope == null ? undefined : scope[ast.name];
+
+    case AST_TYPE.MEMBER: {
+      const object = evaluateAst(ast.object, scope);
+      const key = ast.computed ? evaluateAst(ast.property, scope) : ast.property.value;
+      return object == null ? undefined : object[key];
+    }
+
+    case AST_TYPE.CALL: {
+      const fn = FUNCTIONS[ast.name];
+      if (!fn) throw new Error(`不支持的函数: ${ast.name}`);
+      return fn(...ast.args.map((arg) => evaluateAst(arg, scope)));
+    }
+
+    case AST_TYPE.UNARY: {
+      const value = evaluateAst(ast.argument, scope);
+      if (ast.operator === '!') return !value;
+      return ast.operator === '-' ? -value : +value;
+    }
+
+    case AST_TYPE.BINARY: {
+      const left = evaluateAst(ast.left, scope);
+      const right = evaluateAst(ast.right, scope);
+      switch (ast.operator) {
+        case '+': return left + right;
+        case '-': return left - right;
+        case '*': return left * right;
+        case '/': return left / right;
+        case '%': return left % right;
+        case '>': return left > right;
+        case '>=': return left >= right;
+        case '<': return left < right;
+        case '<=': return left <= right;
+        case '===': return left === right;
+        case '!==': return left !== right;
+        case '==': return left == right;
+        case '!=': return left != right;
+        default: throw new Error(`未知运算符: ${ast.operator}`);
+      }
+    }
+
+    case AST_TYPE.LOGICAL: {
+      // 逻辑运算按需求值右侧，与 JavaScript 的短路语义一致
+      const left = evaluateAst(ast.left, scope);
+      if (ast.operator === '&&') return left && evaluateAst(ast.right, scope);
+      if (ast.operator === '||') return left || evaluateAst(ast.right, scope);
+      return left ?? evaluateAst(ast.right, scope);
+    }
+
+    default:
+      throw new Error(`未知的语法节点: ${ast.type}`);
+  }
+}
+
+/**
+ * 解析表达式为语法树
+ * 静态分析直接复用这里，保证"检查的语法"与"运行的语法"完全同源
+ */
+export function parseExpression(source) {
+  // 保留原文不裁剪，节点位置才是相对用户输入的偏移；空白由 tokenize 跳过
+  const text = source == null ? '' : String(source);
+  if (!text.trim()) throw new Error('表达式为空');
+  if (text.length > MAX_LENGTH) throw new Error('表达式过长');
+  return parse(text);
+}
+
+/**
  * 求值入口
  * 非法表达式会抛错，由调用方决定降级方式
  */
 export function evaluate(expression, scope = {}) {
   if (typeof expression !== 'string') return expression;
-  const text = expression.trim();
-  if (!text) return undefined;
-  if (text.length > MAX_LENGTH) throw new Error('表达式过长');
-  return parse(tokenize(text), scope);
+  if (!expression.trim()) return undefined;
+  if (expression.length > MAX_LENGTH) throw new Error('表达式过长');
+  return evaluateAst(parse(expression), scope);
 }
 
 const SINGLE_TEMPLATE = /^\s*\{\{([\s\S]+?)\}\}\s*$/;
@@ -323,7 +422,9 @@ const TEMPLATE = /\{\{\s*([\s\S]+?)\s*\}\}/g;
 export function resolveTemplate(value, scope = {}) {
   if (typeof value !== 'string') return value;
   const single = value.match(SINGLE_TEMPLATE);
-  if (single) {
+  // 只有"整串就是一个表达式"才保留原始类型；
+  // 多个 {{ }} 混排时首尾花括号也会被上面的正则匹配到，必须再确认内部没有嵌套
+  if (single && !single[1].includes('{{') && !single[1].includes('}}')) {
     try {
       return evaluate(single[1], scope);
     } catch {

@@ -12,6 +12,7 @@ import formItemManifest from './builtin/lc-form-item/manifest';
 import jsonViewManifest from './builtin/lc-json-view/manifest';
 import tabsManifest from './builtin/lc-tabs/manifest';
 import realtimeLineManifest from './builtin/lc-realtime-line/manifest';
+import ifManifest from './builtin/lc-if/manifest';
 
 const builtinProvider = {
   id: 'builtin',
@@ -30,6 +31,7 @@ const builtinProvider = {
     jsonViewManifest,
     tabsManifest,
     realtimeLineManifest,
+    ifManifest,
   ],
 };
 

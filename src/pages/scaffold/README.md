@@ -19,7 +19,7 @@
 ├── 左：配置面板，20 个选项分四组（基础 / 架构 / 生态 / 工程化）
 ├── 中：目录树 / 说明 / 变更 三个视图
 ├── 右：选中节点的用途、来源选项、规则链、代码预览
-└── 底：文件数、依赖数、体检状态、复制命令、分享链接
+└── 底：文件数、依赖数、体检状态、下载 ZIP、复制命令、分享链接
 ```
 
 其他入口：
@@ -35,6 +35,7 @@
 3. 打开「变更」页，查看被影响文件的增删改与行级差异。
 4. 点「体检」查看一致性报告，再点「全部规则」看未启用原因。
 5. 点任意文件右侧的「规则链」，确认结果可以追溯到具体选项。
+6. 点底部「下载 ZIP」，得到一个带项目根目录的压缩包（不含锁文件，解压后需要安装）。
 
 ---
 
@@ -49,7 +50,10 @@ src/pages/scaffold/
     ├── data/
     │   └── deps-catalog.js      依赖版本目录：版本、用途、快照月份
     ├── utils/
-    │   └── format.js            状态文案、路径缩写、分享链接编解码
+    │   ├── format.js            状态文案、路径缩写、分享链接编解码
+    │   ├── zip.js               零依赖 ZIP 写入器：CRC32、STORE / DEFLATE、权限位
+    │   ├── download.js          浏览器下载封装：Blob、对象 URL、释放
+    │   └── __tests__/           ZIP 往返、目录条目、权限位、确定性
     ├── core/                    纯 JS，零 Vue 依赖，可独立单测
     │   ├── options.js           20 个选项、取值约束与摘要
     │   ├── context.js           选择摊平成 ctx 标志位与路径助手
@@ -259,7 +263,26 @@ resolveSelections → composeProject → 记录上一版 → 写入新结果 →
 - 行级 diff：LCS + hunk 合并
 - 目录树：递归组件 + 搜索结果剪枝
 - 抽屉：`Teleport` + `Transition`
+- ZIP 打包：CRC32 + 本地文件头 + 中央目录 + EOCD，压缩用原生 `CompressionStream`
 - 数字统计、路径缩写、URL 编解码：普通工具函数
+
+### 4.9 压缩包下载
+
+底部「下载 ZIP」把当前 `project.nodes` 打包成一个带项目根目录的压缩包：
+
+- **条目来源**：直接取目录树里的文件，保证“看到的就是下载到的”
+- **根目录**：`my-app/` 或 `my-workspace/`，解压不会污染当前目录
+- **目录条目**：空目录显式写入 `path/`，否则解压后不会出现
+- **压缩策略**：优先 `CompressionStream('deflate-raw')`，不可用时回退 STORE；
+  每个文件比较压缩前后大小，压不小就存原样
+- **权限位**：`.husky/pre-commit`、`.husky/commit-msg` 写入 0755，其余 0644
+- **确定性**：条目按路径排序，时间戳可注入，同一配置可复现同一字节流
+
+`zip.js` 是纯函数模块，不依赖 DOM；`download.js` 只负责 Blob、对象 URL 与触发下载。
+打包模块通过动态 `import()` 加载，不进入首屏 chunk。
+
+需要注意：压缩包**不含锁文件**。`pnpm-lock.yaml` 这类文件需要在真实 registry 上解析依赖，
+纯前端无法可靠生成，因此解压后仍需执行一次安装。
 
 ---
 
@@ -291,8 +314,9 @@ resolveSelections → composeProject → 记录上一版 → 写入新结果 →
 ## 6. 验证方式
 
 ```bash
-npm test                                        # 全量单测，含 32 个脚手架用例
+npm test                                        # 全量单测，含 41 个脚手架用例
 npm run verify:scaffold                         # 四个预设的结构 / 依赖 / 引用校验
+npm run verify:scaffold -- --zip                # 额外校验 ZIP 能逐文件解回
 npm run verify:scaffold -- --build=vue-admin --pm=npm   # 真实安装与构建抽检
 ```
 
@@ -306,9 +330,10 @@ npm run verify:scaffold -- --build=vue-admin --pm=npm   # 真实安装与构建�
 - 依赖闭合、引用缺失、脚本缺失、版本目录缺失
 - 行级 diff、hunk 上下文、文件级增删改
 - 目录职责与树排序
+- ZIP：CRC32、STORE / DEFLATE 往返、目录条目、权限位、确定性
 
 `verify-scaffold.mjs` 与页面共用同一套生成器，不存在第二套实现；构建抽检会把结果写入系统临时目录，
-不会污染仓库。
+不会污染仓库。`--zip` 会用 Node 的 `zlib.inflateRawSync` 把压缩包解回，逐文件比对内容与 CRC。
 
 ---
 
@@ -324,7 +349,7 @@ npm run verify:scaffold -- --build=vue-admin --pm=npm   # 真实安装与构建�
 
 - SSR / SSG（Nuxt、Next）会引入整套框架分支，规则量指数增长
 - 微前端、组件库模式、PWA、Mock、体积分析、Rspack 作为二期候选
-- 真实落盘与真实安装：页面只做演示，构建抽检由独立脚本完成
+- 真实落盘与真实安装：页面只做演示，但支持导出 ZIP；解压后需要自行安装，构建抽检由独立脚本完成
 
 **刻意保留的诚实**
 

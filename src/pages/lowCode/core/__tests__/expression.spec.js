@@ -1,6 +1,6 @@
 // 表达式求值安全性与正确性回归
 import { describe, expect, it } from 'vitest';
-import { evaluate } from '../expression';
+import { evaluate, resolveTemplate } from '../expression';
 
 const scope = {
   data: { title: '你好', items: [{ id: 1 }, { id: 2 }] },
@@ -97,6 +97,27 @@ describe('evaluate 白名单函数', () => {
     expect(evaluate('max(count * 2, len(data.title))', scope)).toBe(6);
     expect(evaluate("upper(string(round(1.26, 1)))")).toBe('1.3');
     expect(evaluate("len(join('abc', ','))")).toBe(3);
+  });
+});
+
+describe('resolveTemplate 模板插值', () => {
+  // 循环体里的典型写法：一段文本里放多个局部变量
+  const local = { row: { name: '订单 A', amount: 1280 }, index: 0 };
+
+  it('整串只有一个表达式时保留原始类型', () => {
+    expect(resolveTemplate('{{ row.amount }}', local)).toBe(1280);
+    expect(resolveTemplate(' {{ data.items }} ', scope)).toEqual(scope.data.items);
+  });
+
+  it('多个 {{ }} 混排时逐个插值', () => {
+    expect(resolveTemplate('{{ row.name }} · 金额 {{ row.amount }}', local)).toBe(
+      '订单 A · 金额 1280',
+    );
+    expect(resolveTemplate('{{ row.name }}({{ index }})', local)).toBe('订单 A(0)');
+  });
+
+  it('单个片段报错时只丢该片段，不影响其它文本', () => {
+    expect(resolveTemplate('前缀 {{ state. }} 后缀', {})).toBe('前缀  后缀');
   });
 });
 
