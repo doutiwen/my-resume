@@ -5,6 +5,13 @@ import boxManifest from './builtin/lc-box/manifest';
 import textManifest from './builtin/lc-text/manifest';
 import buttonManifest from './builtin/lc-button/manifest';
 import dataViewManifest from './builtin/lc-data-view/manifest';
+import chartManifest from './builtin/lc-chart/manifest';
+import dataTableManifest from './builtin/lc-data-table/manifest';
+import formManifest from './builtin/lc-form/manifest';
+import formItemManifest from './builtin/lc-form-item/manifest';
+import jsonViewManifest from './builtin/lc-json-view/manifest';
+import tabsManifest from './builtin/lc-tabs/manifest';
+import realtimeLineManifest from './builtin/lc-realtime-line/manifest';
 
 const builtinProvider = {
   id: 'builtin',
@@ -16,6 +23,13 @@ const builtinProvider = {
     textManifest,
     buttonManifest,
     dataViewManifest,
+    chartManifest,
+    dataTableManifest,
+    formManifest,
+    formItemManifest,
+    jsonViewManifest,
+    tabsManifest,
+    realtimeLineManifest,
   ],
 };
 
