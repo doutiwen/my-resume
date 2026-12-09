@@ -63,3 +63,73 @@ export function insetPolygon(polygon, inset) {
 export function ensureCounterClockwise(polygon) {
   return signedArea(polygon) < 0 ? polygon.slice().reverse() : polygon;
 }
+
+/**
+ * 按「每条边各自的退让距离」向内收多边形
+ *
+ * 与 insetPolygon 的区别：后者按顶点朝质心收缩，只适合等距退线；
+ * 街区四条边往往挨着不同等级的道路（主干路 42m、支路 12m），
+ * 每条边要退的距离并不相同，必须做真正的"偏置直线求交"：
+ *   · 每条边沿内法线平移各自的距离
+ *   · 相邻两条偏置线求交点，得到新顶点
+ *
+ * 多边形必须是逆时针（内部在每条有向边的左侧）。
+ *
+ * @param {Array<[number,number]>} polygon 逆时针多边形
+ * @param {number[]} distances 与边一一对应的退让距离（米）
+ * @returns {Array<[number,number]>} 收进后的多边形；退化时回退到等距收缩
+ */
+export function insetPolygonPerEdge(polygon, distances) {
+  const n = polygon.length;
+  if (!n || distances.length !== n) return polygon.map((p) => [p[0], p[1]]);
+
+  const lines = [];
+  for (let i = 0; i < n; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % n];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz) || 1;
+    const tx = dx / len;
+    const tz = dz / len;
+    // 逆时针多边形的内法线 = 方向向量左转 90°
+    const nx = -tz;
+    const nz = tx;
+    const inset = distances[i] ?? 0;
+
+    lines.push({
+      px: a[0] + nx * inset,
+      pz: a[1] + nz * inset,
+      tx,
+      tz,
+    });
+  }
+
+  const result = [];
+  for (let i = 0; i < n; i++) {
+    const prev = lines[(i - 1 + n) % n];
+    const cur = lines[i];
+    // 二维直线求交：prev.p + t·prev.t = cur.p + s·cur.t
+    const denom = prev.tx * cur.tz - prev.tz * cur.tx;
+    if (Math.abs(denom) < 1e-6) {
+      // 相邻边平行（退化），取当前边偏移后的起点兜底
+      result.push([cur.px, cur.pz]);
+      continue;
+    }
+
+    const ox = cur.px - prev.px;
+    const oz = cur.pz - prev.pz;
+    const t = (ox * cur.tz - oz * cur.tx) / denom;
+    result.push([prev.px + prev.tx * t, prev.pz + prev.tz * t]);
+  }
+
+  // 退让距离过大时相邻边会交叉成自交多边形，面积会掉到 0 以下。
+  // 这种情况回退到最小距离的等距收缩，宁可多留一点地也不能产出坏几何
+  const resultArea = signedArea(result);
+  if (!Number.isFinite(resultArea) || resultArea <= 0) {
+    return insetPolygon(polygon, Math.min(...distances));
+  }
+
+  return result;
+}
+

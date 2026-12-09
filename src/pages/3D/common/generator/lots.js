@@ -25,7 +25,14 @@
  */
 
 import { createPrng } from './prng.js';
-import { area, distance2d, ensureCounterClockwise, insetPolygon, lerp2d } from './polygon.js';
+import {
+  area,
+  distance2d,
+  ensureCounterClockwise,
+  insetPolygon,
+  insetPolygonPerEdge,
+  lerp2d,
+} from './polygon.js';
 
 export const DEFAULT_LOT_PARAMS = {
   // 地块面积上限：超过就继续切（900 m² 约 30×30m）
@@ -37,7 +44,7 @@ export const DEFAULT_LOT_PARAMS = {
   // 切分位置比例范围，保证地块大小有变化但不会切出极端碎条
   splitRatioMin: 0.38,
   splitRatioMax: 0.62,
-  // 建筑退线：地块相对街区边界向内收缩
+  // 建筑退线：在地块边界（已经退到道路边缘）之上再退的距离
   setback: 3,
 };
 
@@ -92,9 +99,20 @@ export function buildLots({ blocks, seed = 1, params = {} }) {
   let sequence = 0;
 
   for (const block of blocks) {
-    // 先做退线：楼不能贴着马路盖，也要给行道树和人流留出空间
-    const inset = insetPolygon(block.polygon, cfg.setback);
-    if (area(inset) < cfg.minLotArea) continue;
+    // 退线口径：街区边界就是道路中心线，所以每条边要退「该道路半宽 + 退线距离」。
+    // 早期版本对所有边统一退 3m，结果街角建筑的轮廓探进了人行道
+    // （实测有 304 棵树长在楼里），本质是把退线算到了车行道中间
+    const edgeWidths = block.edgeWidths;
+    const inset =
+      edgeWidths && edgeWidths.length === block.polygon.length
+        ? insetPolygonPerEdge(
+            block.polygon,
+            edgeWidths.map((width) => width / 2 + cfg.setback)
+          )
+        : insetPolygon(block.polygon, cfg.setback);
+
+    const insetArea = area(inset);
+    if (!Number.isFinite(insetArea) || insetArea < cfg.minLotArea) continue;
 
     const pieces = [];
     subdivide(ensureCounterClockwise(inset), cfg, prng, pieces, 0);

@@ -49,6 +49,15 @@ function edgeKey(a, b) {
 }
 
 /**
+ * 顶点顺序反过来之后，边也跟着换了位置，宽度数组必须同步重排
+ * n 边形的反向顶点顺序中，新第 i 条边对应原第 (n-2-i) 条边
+ */
+function reverseEdgeWidths(widths) {
+  const n = widths.length;
+  return widths.map((_, i) => widths[(n - 2 - i + n) % n]);
+}
+
+/**
  * @param {object} options
  * @param {Array} options.nodes 路网节点（含 i / j / x / z / y / valid）
  * @param {Array} options.roads 三维道路（含 fromIndex / toIndex / bridge）
@@ -61,11 +70,12 @@ function edgeKey(a, b) {
 export function buildBlocks({ nodes, roads, maxIndex, size, terrain, params = {} }) {
   const cfg = { ...DEFAULT_BLOCK_PARAMS, ...params };
 
-  // 建立边集合。桥不参与围合：桥跨在河道上，围出来的不可能是可用街区
-  const edgeSet = new Set();
+  // 建立边 → 道路 的映射。桥不参与围合：桥跨在河道上，围出来的不可能是可用街区。
+  // 保留整条道路（而不只是"存在与否"），因为地块退线要知道这条边的路有多宽
+  const edgeRoads = new Map();
   for (const road of roads) {
     if (road.bridge) continue;
-    edgeSet.add(edgeKey(road.fromIndex, road.toIndex));
+    edgeRoads.set(edgeKey(road.fromIndex, road.toIndex), road);
   }
 
   const gridIndex = (i, j) => (j + maxIndex) * size + (i + maxIndex);
@@ -83,20 +93,33 @@ export function buildBlocks({ nodes, roads, maxIndex, size, terrain, params = {}
       if (!a || !b || !c || !d) continue;
       if (!a.valid || !b.valid || !c.valid || !d.valid) continue;
 
-      const hasAllEdges =
-        edgeSet.has(edgeKey(gridIndex(i, j), gridIndex(i + 1, j))) &&
-        edgeSet.has(edgeKey(gridIndex(i + 1, j), gridIndex(i + 1, j + 1))) &&
-        edgeSet.has(edgeKey(gridIndex(i, j + 1), gridIndex(i + 1, j + 1))) &&
-        edgeSet.has(edgeKey(gridIndex(i, j), gridIndex(i, j + 1)));
+      const indexA = gridIndex(i, j);
+      const indexB = gridIndex(i + 1, j);
+      const indexC = gridIndex(i + 1, j + 1);
+      const indexD = gridIndex(i, j + 1);
 
-      if (!hasAllEdges) continue;
+      const roadAB = edgeRoads.get(edgeKey(indexA, indexB));
+      const roadBC = edgeRoads.get(edgeKey(indexB, indexC));
+      const roadCD = edgeRoads.get(edgeKey(indexC, indexD));
+      const roadDA = edgeRoads.get(edgeKey(indexD, indexA));
 
-      const polygon = ensureCounterClockwise([
+      if (!roadAB || !roadBC || !roadCD || !roadDA) continue;
+
+      const rawPolygon = [
         [a.x, a.z],
         [b.x, b.z],
         [c.x, c.z],
         [d.x, d.z],
-      ]);
+      ];
+      const polygon = ensureCounterClockwise(rawPolygon);
+
+      // 宽度按「顶点顺序」存：a→b、b→c、c→d、d→a。
+      // 多边形被翻成逆时针后顶点顺序变了，宽度数组要跟着重排，
+      // 否则退线会把主干路的宽度用到支路那条边上
+      const edgeWidths =
+        polygon === rawPolygon
+          ? [roadAB.width, roadBC.width, roadCD.width, roadDA.width]
+          : reverseEdgeWidths([roadAB.width, roadBC.width, roadCD.width, roadDA.width]);
 
       const blockArea = area(polygon);
       if (blockArea < cfg.minArea) continue;
@@ -130,6 +153,8 @@ export function buildBlocks({ nodes, roads, maxIndex, size, terrain, params = {}
         polygon,
         center: [cx, cz],
         area: blockArea,
+        // 与 polygon 的边一一对应的道路宽度（米），供地块按路宽退线
+        edgeWidths,
         // 台面高程
         elevation,
         // 台地体块底部高程
