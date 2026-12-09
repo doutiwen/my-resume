@@ -7,7 +7,7 @@
         <li
           v-for="item in store.menus"
           :key="item.path"
-          :class="{ active: currentRoute === item.path }"
+          :class="{ active: currentRoute === item.path.toLowerCase() }"
           @click="navigateTo(item.path)"
         >
           {{ item.title }}
@@ -34,12 +34,14 @@
   const route = useRoute();
   const store = useStore();
 
-  // 当前路由
-  const currentRoute = computed(() => route.path);
+  // 当前路由（统一小写比较，避免 /3D 与生成路由 /3d 大小写不一致）
+  const currentRoute = computed(() => (route.path || '').toLowerCase());
 
   // 获取当前页面标题
   const getCurrentPageTitle = computed(() => {
-    const currentItem = store.menus.find((item) => item.path === route.path);
+    const currentItem = store.menus.find(
+      (item) => (item.path || '').toLowerCase() === currentRoute.value
+    );
     return currentItem ? currentItem.title : '首页';
   });
 
