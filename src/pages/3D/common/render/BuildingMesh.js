@@ -265,6 +265,8 @@ export class BuildingMesh {
 
       const mesh = new InstancedMesh(geometry, this.material, list.length);
       mesh.name = `buildings-${id}`;
+      // 拾取用：instanceId 直接下标到建筑记录，不要在点击时再猜
+      mesh.userData.buildings = list;
 
       for (let i = 0; i < list.length; i++) {
         const building = list[i];
@@ -317,6 +319,11 @@ export class BuildingMesh {
       batchCount: this.batches.length,
       instanceCount: this.batches.reduce((sum, batch) => sum + batch.count, 0),
     };
+  }
+
+  /** 拾取目标：每个原型一个 InstancedMesh，命中后用 instanceId 取 userData.buildings */
+  getPickables() {
+    return this.items.map((item) => item.mesh);
   }
 
   dispose() {

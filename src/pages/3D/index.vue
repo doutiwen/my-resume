@@ -1,85 +1,54 @@
 <template>
   <!-- 本页不套 MenuLayout：三维场景需要铺满整个窗口，左侧菜单会挤压画布 -->
   <div class="city-page">
-    <div ref="canvasHost" class="canvas-host"></div>
+    <div
+      ref="canvasHost"
+      class="canvas-host"
+      @pointerdown="handlePointerDown"
+      @click="handleCanvasClick"
+    ></div>
 
-    <!-- 批次 13 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
-    <div class="hud">
-      <div class="hud-title">程序化城市 · 批次 13</div>
+    <ControlPanel
+      v-model:seed="seed"
+      v-model:hour="hour"
+      v-model:water-animated="waterAnimated"
+      :hour-label="hourLabel"
+      :generating="generating"
+      :layers="layers"
+      :presets="presets"
+      @regenerate="generate"
+      @random-seed="randomSeed"
+      @toggle-layer="toggleLayer"
+      @preset="applyPreset"
+    />
 
-      <label class="hud-row">
-        <span>种子</span>
-        <input v-model.number="seed" type="number" min="1" :disabled="generating" />
-      </label>
+    <StatsHud
+      :stats="stats"
+      :land-use-rows="landUseRows"
+      :notes="notes"
+      :backend="backend"
+    />
 
-      <!-- 时段：6 点日出、18 点日落，改时间会同步太阳方位与水面高光 -->
-      <label class="hud-row hud-range">
-        <span>时段</span>
-        <input
-          v-model.number="hour"
-          type="range"
-          min="6"
-          max="18"
-          step="0.1"
-          @input="applyTimeOfDay"
-        />
-        <b class="hud-hour">{{ hourLabel }}</b>
-      </label>
-
-      <label class="hud-toggle">
-        <input v-model="waterAnimated" type="checkbox" @change="syncWaterAnimation" />
-        <span>水面流动</span>
-      </label>
-
-      <div class="hud-actions">
-        <button type="button" :disabled="generating" @click="generate">重新生成</button>
-        <button type="button" class="ghost" :disabled="generating" @click="randomSeed">
-          换种子
-        </button>
+    <!-- 建筑拾取信息卡：只展示生成层已有的字段，不现算 -->
+    <div v-if="picked" class="building-card">
+      <button type="button" class="card-close" @click="picked = null">×</button>
+      <div class="card-title">
+        建筑 {{ picked.id.replace('building-', '#') }}
+        <em v-if="picked.landmark">地标</em>
       </div>
-
-      <div class="hud-stats">
-        <div><span>渲染后端</span><b>{{ backend.toUpperCase() }}</b></div>
-        <div><span>生成耗时</span><b>{{ stats.elapsedMs.toFixed(0) }} ms</b></div>
-        <div><span>地形顶点</span><b>{{ formatNumber(stats.vertexCount) }}</b></div>
-        <div><span>路网节点</span><b>{{ formatNumber(stats.nodeCount) }}</b></div>
-        <div><span>道路段</span><b>{{ formatNumber(stats.roadCount) }}</b></div>
-        <div><span>跨河桥</span><b>{{ formatNumber(stats.bridgeCount) }}</b></div>
-        <div><span>交叉口</span><b>{{ formatNumber(stats.junctionCount) }}</b></div>
-        <div><span>街区</span><b>{{ formatNumber(stats.blockCount) }}</b></div>
-        <div><span>地块</span><b>{{ formatNumber(stats.lotCount) }}</b></div>
-        <div><span>建筑</span><b>{{ formatNumber(stats.buildingCount) }}</b></div>
-        <div><span>建筑批次</span><b>{{ stats.buildingBatchCount }}</b></div>
-        <div><span>地标</span><b>{{ stats.landmarkCount }}</b></div>
-        <div><span>屋顶设备</span><b>{{ formatNumber(stats.rooftopPropCount) }}</b></div>
-        <div><span>行道树</span><b>{{ formatNumber(stats.streetTreeCount) }}</b></div>
-        <div><span>公园树</span><b>{{ formatNumber(stats.parkTreeCount) }}</b></div>
-        <div><span>路灯</span><b>{{ formatNumber(stats.streetLightCount) }}</b></div>
-        <div><span>桥墩</span><b>{{ formatNumber(stats.pierCount) }}</b></div>
-        <div><span>栏杆柱</span><b>{{ formatNumber(stats.railingPostCount) }}</b></div>
-        <div><span>最高楼</span><b>{{ stats.buildingMaxHeight.toFixed(0) }} m</b></div>
-        <div><span>三角形</span><b>{{ formatNumber(stats.triangles) }}</b></div>
-        <div><span>DrawCall</span><b>{{ stats.drawCalls }}</b></div>
+      <div class="card-row">
+        <span>用地</span>
+        <b>
+          <i :style="{ backgroundColor: picked.landUseColor }"></i>
+          {{ picked.landUseName }}
+        </b>
       </div>
-
-      <!-- 用地构成：图例与地块面色同源，按面积占比显示 -->
-      <div class="hud-landuse">
-        <div v-for="item in landUseRows" :key="item.code" class="hud-landuse-item">
-          <i :style="{ backgroundColor: item.color }"></i>
-          <span>{{ item.name }}</span>
-          <b>{{ item.ratio }}%</b>
-        </div>
+      <div class="card-row">
+        <span>层数 / 高度</span>
+        <b>{{ picked.floors }} 层 · {{ picked.height }} m</b>
       </div>
-
-      <details class="hud-notes">
-        <summary>真实项目做法</summary>
-        <p><i>地形</i>{{ notes.terrain }}</p>
-        <p><i>水系</i>{{ notes.waterway }}</p>
-        <p><i>水位</i>{{ notes.waterLevel }}</p>
-        <p><i>用地</i>{{ notes.landUse }}</p>
-        <p><i>植被</i>{{ notes.vegetation }}</p>
-        <p><i>桥梁</i>{{ notes.bridge }}</p>
-      </details>
+      <div class="card-row"><span>体量原型</span><b>{{ picked.prototype }}</b></div>
+      <div class="card-row"><span>立面</span><b>{{ picked.facade }}</b></div>
     </div>
 
     <div v-if="generating" class="loading-mask">生成中…</div>
@@ -91,7 +60,8 @@
 </template>
 
 <script setup name="3D">
-  import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+  import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+  import { Raycaster, Vector2 } from 'three/webgpu';
   import { Scene3D } from './common/classes/Scene3D.js';
   import { createCityDataSource, DEFAULT_CITY_OPTIONS } from './common/data/dataSource.js';
   import {
@@ -108,6 +78,8 @@
   import { TreeMesh } from './common/render/TreeMesh.js';
   import { StreetLightMesh } from './common/render/StreetLightMesh.js';
   import { BridgeMesh } from './common/render/BridgeMesh.js';
+  import ControlPanel from './components/ControlPanel.vue';
+  import StatsHud from './components/StatsHud.vue';
 
   const canvasHost = ref(null);
   const seed = ref(DEFAULT_CITY_OPTIONS.seed);
@@ -118,6 +90,44 @@
   // 一天中的时刻（小时）与水面动画开关
   const hour = ref(15);
   const waterAnimated = ref(true);
+
+  // 图层可见性。用户开关与距离 LOD 共同决定最终 visible
+  const layers = reactive([
+    { key: 'buildings', label: '建筑', visible: true },
+    { key: 'rooftops', label: '屋顶设备', visible: true },
+    { key: 'trees', label: '植被', visible: true },
+    { key: 'streetLights', label: '路灯', visible: true },
+    { key: 'bridges', label: '桥梁', visible: true },
+  ]);
+
+  // 机位预设：名字即视角意图，坐标按 2km 世界半径给
+  const presets = [
+    { key: 'overview', label: '总览' },
+    { key: 'core', label: '核心区' },
+    { key: 'river', label: '河道' },
+    { key: 'skyline', label: '天际线' },
+  ];
+  const CAMERA_PRESETS = {
+    overview: { position: [560, 620, 760], target: [0, 30, 0] },
+    core: { position: [240, 260, 320], target: [0, 40, 0] },
+    river: { position: [120, 150, 430], target: [0, 15, 0] },
+    skyline: { position: [-380, 190, 620], target: [0, 60, 0] },
+  };
+
+  // 距离 LOD：远景里屋顶设备与树最多一两像素，继续画只是浪费
+  const LOD_ROOFTOP_DISTANCE = 900;
+  const LOD_TREE_DISTANCE = 1800;
+  const LOD_LIGHT_DISTANCE = 2400;
+
+  const FACADE_LABELS = ['玻璃幕墙', '横条窗', '点窗'];
+
+  const picked = ref(null);
+  const raycaster = new Raycaster();
+  const pointer = new Vector2();
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+  // lotId → 用地代码，拾取时查表
+  let lotLandUse = new Map();
 
   // 本页没有侧边栏导航，用一个固定的返回入口回首页
   const router = useRouter();
@@ -178,8 +188,6 @@
   let streetLightMesh = null;
   let bridgeMesh = null;
 
-  const formatNumber = (value) => (value ?? 0).toLocaleString('en-US');
-
   /** 时段标签：15.5 → 15:30 */
   const hourLabel = computed(() => {
     const h = Math.floor(hour.value);
@@ -226,11 +234,100 @@
     else stopWaterAnimation();
   }
 
+  // 组件只负责发事件，副作用集中在这里：时段变了就同步光照，开关变了就启停动画
+  watch(hour, () => applyTimeOfDay());
+  watch(waterAnimated, () => syncWaterAnimation());
+
   /** 把时段同步给场景光照与水面高光方向 */
   function applyTimeOfDay() {
     if (!scene3D) return;
     const direction = scene3D.setTimeOfDay(hour.value);
     waterSurface?.setSunDirection(direction.x, direction.y, direction.z);
+  }
+
+  /** 用户开关 + 距离 LOD 一起决定最终可见性 */
+  function applyVisibility() {
+    if (!scene3D) return;
+
+    const layerVisible = (key) => layers.find((item) => item.key === key)?.visible ?? true;
+    const distance = scene3D.getViewDistance();
+
+    if (buildingMesh) buildingMesh.object3d.visible = layerVisible('buildings');
+    if (rooftopMesh) {
+      rooftopMesh.object3d.visible =
+        layerVisible('rooftops') && distance < LOD_ROOFTOP_DISTANCE;
+    }
+    if (treeMesh) {
+      treeMesh.object3d.visible = layerVisible('trees') && distance < LOD_TREE_DISTANCE;
+    }
+    if (streetLightMesh) {
+      streetLightMesh.object3d.visible =
+        layerVisible('streetLights') && distance < LOD_LIGHT_DISTANCE;
+    }
+    if (bridgeMesh) bridgeMesh.object3d.visible = layerVisible('bridges');
+
+    scene3D.invalidate();
+  }
+
+  function toggleLayer(key) {
+    const layer = layers.find((item) => item.key === key);
+    if (!layer) return;
+    layer.visible = !layer.visible;
+    applyVisibility();
+  }
+
+  function applyPreset(key) {
+    const preset = CAMERA_PRESETS[key];
+    if (!preset || !scene3D) return;
+    scene3D.moveCamera(preset);
+  }
+
+  function handlePointerDown(event) {
+    pointerDownX = event.clientX;
+    pointerDownY = event.clientY;
+  }
+
+  /**
+   * 点击拾取建筑
+   * 必须排除"拖动后松手"：否则每次旋转镜头都会弹出一栋楼
+   */
+  function handleCanvasClick(event) {
+    if (!scene3D || !buildingMesh) return;
+    if (Math.hypot(event.clientX - pointerDownX, event.clientY - pointerDownY) > 5) return;
+    if (layers.find((item) => item.key === 'buildings')?.visible === false) return;
+
+    const host = canvasHost.value;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    raycaster.setFromCamera(pointer, scene3D.camera);
+    const hits = raycaster.intersectObjects(buildingMesh.getPickables(), false);
+    if (!hits.length) {
+      picked.value = null;
+      return;
+    }
+
+    const hit = hits[0];
+    const building = hit.object.userData.buildings?.[hit.instanceId];
+    if (!building) {
+      picked.value = null;
+      return;
+    }
+
+    const landUse = lotLandUse.get(building.lotId);
+    const meta = landUse ? LAND_USE_META[landUse] : null;
+    picked.value = {
+      id: building.id,
+      floors: building.floors,
+      height: Math.round(building.height),
+      prototype: building.prototype,
+      facade: FACADE_LABELS[building.facade] || '未知',
+      landmark: building.landmark,
+      landUseName: meta?.name || '未标注',
+      landUseColor: landUse ? LAND_USE_COLORS[landUse] : '#6b7280',
+    };
   }
 
   /** 清空上一份地形、水面、路网、街区与建筑，避免切种子后残留 */
@@ -299,9 +396,11 @@
 
     try {
       disposeCity();
+      picked.value = null;
 
       const dataSource = createCityDataSource({ seed: seed.value });
       const city = dataSource.generateTile({ tileId: 'tile-0' });
+      lotLandUse = new Map(city.lots.map((lot) => [lot.id, lot.landUse]));
 
       terrainMesh = new TerrainMesh();
       scene3D.scene.add(terrainMesh.build(city));
@@ -366,6 +465,7 @@
         landUseRatios: city.stats.landUseRatios,
       };
 
+      applyVisibility();
       scene3D.invalidate();
       // 等渲染帧结束后再取 renderer.info
       requestAnimationFrame(refreshRenderStats);
@@ -389,11 +489,20 @@
   onMounted(async () => {
     if (!canvasHost.value) return;
 
+    // 小屏 / 低配设备的降级：像素比与阴影贴图各降一档，默认关掉水面动画
+    const compact = window.matchMedia('(max-width: 768px)').matches;
+    if (compact) waterAnimated.value = false;
+
     try {
       // 渲染器初始化是异步的（要等 GPU 适配器就绪），必须 await
-      scene3D = new Scene3D(canvasHost.value);
+      scene3D = new Scene3D(
+        canvasHost.value,
+        compact ? { pixelRatio: 1.25, shadowMapSize: 1024 } : {}
+      );
       await scene3D.init();
       backend.value = scene3D.backend;
+      // 视角变化时按距离收放远景图层
+      scene3D.controls.addEventListener('change', applyVisibility);
     } catch (error) {
       console.error('[3D] 渲染器初始化失败:', error);
       errorMessage.value = '当前环境不支持 WebGPU 或 WebGL2，无法渲染三维场景';
@@ -438,202 +547,71 @@
     }
   }
 
-  .hud {
+  .building-card {
     position: absolute;
-    top: 16px;
     left: 16px;
-    width: 232px;
-    padding: 14px 16px;
+    bottom: 16px;
+    width: 248px;
+    padding: 12px 14px;
     border-radius: 10px;
-    background: rgba(14, 22, 30, 0.82);
+    background: rgba(14, 22, 30, 0.88);
     backdrop-filter: blur(8px);
     color: #e6edf3;
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.7;
     user-select: none;
   }
 
-  .hud-title {
-    margin-bottom: 10px;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    color: #fff;
-  }
-
-  .hud-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-
-    span {
-      flex: 0 0 32px;
-      color: #9fb0bf;
-    }
-
-    input {
-      flex: 1;
-      min-width: 0;
-      padding: 4px 8px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      border-radius: 6px;
-      background: rgba(255, 255, 255, 0.06);
-      color: #e6edf3;
-      font-size: 12px;
-      outline: none;
-
-      &:focus {
-        border-color: #4a9eda;
-      }
-    }
-  }
-
-  .hud-range {
-    input[type='range'] {
-      flex: 1;
-      min-width: 0;
-      height: 4px;
-      padding: 0;
-      border: none;
-      border-radius: 2px;
-      background: rgba(255, 255, 255, 0.18);
-      accent-color: #4a9eda;
-      cursor: pointer;
-    }
-
-    .hud-hour {
-      flex: 0 0 38px;
-      color: #fff;
-      font-size: 12px;
-      font-weight: 500;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-  }
-
-  .hud-toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 10px;
+  .card-close {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    border: none;
+    background: transparent;
     color: #9fb0bf;
-    font-size: 12px;
+    font-size: 16px;
+    line-height: 1;
     cursor: pointer;
 
-    input {
-      margin: 0;
-      accent-color: #4a9eda;
-      cursor: pointer;
-    }
-  }
-
-  .hud-actions {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 12px;
-
-    button {
-      flex: 1;
-      padding: 6px 0;
-      border: none;
-      border-radius: 6px;
-      background: #2f81c7;
+    &:hover {
       color: #fff;
-      font-size: 12px;
-      cursor: pointer;
-      transition: background-color 0.2s;
-
-      &:hover:not(:disabled) {
-        background: #3f95dd;
-      }
-
-      &:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
-      &.ghost {
-        background: rgba(255, 255, 255, 0.12);
-
-        &:hover:not(:disabled) {
-          background: rgba(255, 255, 255, 0.2);
-        }
-      }
     }
   }
 
-  .hud-stats {
-    padding-top: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  .card-title {
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
 
-    div {
-      display: flex;
-      justify-content: space-between;
-      color: #9fb0bf;
-
-      b {
-        color: #fff;
-        font-weight: 500;
-      }
-    }
-  }
-
-  .hud-landuse {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px 10px;
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
-    color: #9fb0bf;
-    font-size: 11px;
-  }
-
-  .hud-landuse-item {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-
-    i {
-      flex: 0 0 8px;
-      width: 8px;
-      height: 8px;
-      border-radius: 2px;
-    }
-
-    b {
-      margin-left: auto;
-      color: #fff;
+    em {
+      margin-left: 6px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(201, 166, 63, 0.24);
+      color: #e8c96a;
+      font-size: 10px;
+      font-style: normal;
       font-weight: 500;
     }
   }
 
-  .hud-notes {
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  .card-row {
+    display: flex;
+    justify-content: space-between;
     color: #9fb0bf;
 
-    summary {
-      cursor: pointer;
-      color: #7fb6e0;
-      outline: none;
-    }
-
-    p {
-      margin: 8px 0 0;
-      font-size: 11px;
-      line-height: 1.7;
+    b {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: #fff;
+      font-weight: 500;
 
       i {
-        display: inline-block;
-        margin-right: 6px;
-        padding: 0 5px;
-        border-radius: 3px;
-        background: rgba(255, 255, 255, 0.1);
-        color: #cfdae4;
-        font-style: normal;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
       }
     }
   }
@@ -659,7 +637,7 @@
     position: absolute;
     top: 16px;
     right: 16px;
-    // 与左侧调试面板同一视觉语言
+    // 与左侧控制面板同一视觉语言
     padding: 8px 14px;
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 999px;

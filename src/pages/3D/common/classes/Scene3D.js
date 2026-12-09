@@ -60,8 +60,15 @@ const SUN_HIGH_COLOR = '#fff2dc';
 const FOG_DUSK_COLOR = '#d9b49c';
 
 export class Scene3D {
-  constructor(container) {
+  /**
+   * @param {HTMLElement} container
+   * @param {object} [options]
+   * @param {number} [options.pixelRatio] 覆盖默认像素比（移动端降级用）
+   * @param {number} [options.shadowMapSize] 阴影贴图尺寸（移动端降级用）
+   */
+  constructor(container, options = {}) {
     this.container = container;
+    this.options = options;
 
     this.scene = null;
     this.camera = null;
@@ -77,6 +84,8 @@ export class Scene3D {
     this.timeOfDay = 15;
     // 持续渲染：水面动画期间保持帧循环，静止时仍可停帧
     this.continuous = false;
+    // 机位过渡状态（moveCamera 写入，tick 推进）
+    this.cameraMove = null;
 
     this.resizeObserver = null;
     // 帧循环是否在跑。setAnimationLoop(null) 之后置 false
@@ -139,7 +148,9 @@ export class Scene3D {
     const height = this.container.clientHeight || 1;
 
     // 像素比越高越清晰，但像素量按平方增长，限制到 2 是高分屏的性能折中
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(
+      this.options.pixelRatio ?? Math.min(window.devicePixelRatio || 1, 2)
+    );
     this.renderer.setSize(width, height);
 
     this.renderer.shadowMap.enabled = true;
@@ -229,7 +240,8 @@ export class Scene3D {
     // 主光源：位置、色温、强度由 setTimeOfDay 统一驱动
     const sun = new DirectionalLight(0xfff2dc, 1.7);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const shadowSize = this.options.shadowMapSize || 2048;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 2.5;
 
@@ -392,6 +404,8 @@ export class Scene3D {
   }
 
   handleControlStart() {
+    // 用户开始拖动时中断机位过渡，避免"手在拉、程序在拽"
+    this.cameraMove = null;
     // 交互开始，唤醒循环；阻尼未停时 tick 会继续续帧
     this.startLoop();
   }
@@ -411,8 +425,14 @@ export class Scene3D {
   }
 
   tick() {
-    // update() 返回 true 表示相机发生了变化（含阻尼未停的情况）
-    const cameraChanged = this.controls ? this.controls.update() : false;
+    let cameraChanged = false;
+
+    if (this.cameraMove) {
+      cameraChanged = this.updateCameraMove();
+    } else if (this.controls) {
+      // update() 返回 true 表示相机发生了变化（含阻尼未停的情况）
+      cameraChanged = this.controls.update();
+    }
 
     if (this.needsRender || cameraChanged) {
       this.renderer.render(this.scene, this.camera);
@@ -424,6 +444,58 @@ export class Scene3D {
     if (!this.needsRender && !cameraChanged && !this.continuous) {
       this.stopLoop();
     }
+  }
+
+  /** 相机到观察目标的距离，供 UI 做 LOD 与 HUD 展示 */
+  getViewDistance() {
+    if (!this.camera || !this.controls) return 0;
+    return this.camera.position.distanceTo(this.controls.target);
+  }
+
+  /**
+   * 机位过渡（预设机位 / 复位用）
+   * 不引入 TWEEN 依赖：这里只需要一条位置与目标的缓动曲线，
+   * 自己算三次缓动比多挂一个动画库更容易控制与调试。
+   *
+   * @param {object} options
+   * @param {number[]} options.position 目标相机位置 [x,y,z]
+   * @param {number[]} options.target 目标观察点 [x,y,z]
+   * @param {number} [options.duration] 毫秒
+   */
+  moveCamera({ position, target, duration = 900 }) {
+    if (!this.camera || !this.controls) return;
+
+    this.cameraMove = {
+      fromPosition: this.camera.position.clone(),
+      toPosition: new Vector3(...position),
+      fromTarget: this.controls.target.clone(),
+      toTarget: new Vector3(...target),
+      start: performance.now(),
+      duration: Math.max(1, duration),
+    };
+    this.startLoop();
+  }
+
+  /** 推进机位过渡，返回本帧相机是否发生变化 */
+  updateCameraMove() {
+    const move = this.cameraMove;
+    if (!move) return false;
+
+    const t = Math.min(1, (performance.now() - move.start) / move.duration);
+    // 三次 smoothstep：起止速度为 0，看起来像"镜头被推过去"
+    const eased = t * t * (3 - 2 * t);
+
+    this.camera.position.lerpVectors(move.fromPosition, move.toPosition, eased);
+    this.controls.target.lerpVectors(move.fromTarget, move.toTarget, eased);
+    this.camera.lookAt(this.controls.target);
+    this.needsRender = true;
+
+    if (t >= 1) {
+      this.cameraMove = null;
+      this.controls.update();
+    }
+
+    return true;
   }
 
   observeResize() {
