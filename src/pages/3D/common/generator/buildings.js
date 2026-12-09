@@ -48,13 +48,20 @@ export const DEFAULT_BUILDING_PARAMS = {
   clusterScale: 0.0021,
   // 高层簇强度：让高楼成团出现，而不是从中心均匀向外摊开
   clusterStrength: 0.5,
+  // 覆盖率折算用的地块面积基准（与地块细分上限一致）：
+  // 小于该值的地块更容易起塔楼，大于则趋于低层铺开
+  lotAreaReference: 550,
+  // 覆盖率折算强度
+  lotAreaBias: 0.55,
   // 中心衰减的有效半径（相对 halfSize 的比例）
   edgeFalloff: 0.82,
   // 建筑退让地块边界的距离
   lotSetback: 2.2,
-  // 最小可建尺寸，小于这个就判定为"地块太碎，盖不了楼"
-  minFootprintWidth: 8,
-  minFootprintDepth: 8,
+  // 最小可建尺寸，小于这个就判定为"地块太碎，盖不了楼"。
+  // 6m 是沿街小商铺 / 联排住宅的真实最小面宽；
+  // 地块细分上限下调到 550 ㎡ 后，8m 会把近一半可建地块整批判废
+  minFootprintWidth: 6,
+  minFootprintDepth: 6,
   // 建筑占（退让后）地块的比例范围
   coverageMin: 0.5,
   coverageMax: 0.9,
@@ -297,7 +304,11 @@ export function buildBuildings({ lots, halfSize = 1000, seed = 1, params = {} })
     );
 
     // 地块越小越容易起塔楼（容积率被压在一小块地上是真实规律）
-    const areaFactor = clamp(1.25 - (lot.area / 900) * 0.55, 0.7, 1.25);
+    const areaFactor = clamp(
+      1.25 - (lot.area / cfg.lotAreaReference) * cfg.lotAreaBias,
+      0.7,
+      1.25
+    );
     const jitter = prng.range(1 - cfg.heightVariance, 1 + cfg.heightVariance);
     const floorBias = LAND_USE_FLOOR_BIAS[lot.landUse] ?? 1;
 
