@@ -3,9 +3,9 @@
   <div class="city-page">
     <div ref="canvasHost" class="canvas-host"></div>
 
-    <!-- 批次 3 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
+    <!-- 批次 10 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
     <div class="hud">
-      <div class="hud-title">程序化城市 · 批次 3</div>
+      <div class="hud-title">程序化城市 · 批次 10</div>
 
       <label class="hud-row">
         <span>种子</span>
@@ -38,11 +38,21 @@
         <div><span>DrawCall</span><b>{{ stats.drawCalls }}</b></div>
       </div>
 
+      <!-- 用地构成：图例与地块面色同源，按面积占比显示 -->
+      <div class="hud-landuse">
+        <div v-for="item in landUseRows" :key="item.code" class="hud-landuse-item">
+          <i :style="{ backgroundColor: item.color }"></i>
+          <span>{{ item.name }}</span>
+          <b>{{ item.ratio }}%</b>
+        </div>
+      </div>
+
       <details class="hud-notes">
         <summary>真实项目做法</summary>
         <p><i>地形</i>{{ notes.terrain }}</p>
         <p><i>水系</i>{{ notes.waterway }}</p>
         <p><i>水位</i>{{ notes.waterLevel }}</p>
+        <p><i>用地</i>{{ notes.landUse }}</p>
       </details>
     </div>
 
@@ -55,9 +65,14 @@
 </template>
 
 <script setup name="3D">
-  import { ref, onMounted, onUnmounted, nextTick } from 'vue';
+  import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
   import { Scene3D } from './common/classes/Scene3D.js';
   import { createCityDataSource, DEFAULT_CITY_OPTIONS } from './common/data/dataSource.js';
+  import {
+    LAND_USE_COLORS,
+    LAND_USE_META,
+    LAND_USE_ORDER,
+  } from './common/generator/landUse.js';
   import { TerrainMesh } from './common/render/TerrainMesh.js';
   import { WaterSurface } from './common/render/WaterSurface.js';
   import { RoadMeshBuilder } from './common/render/RoadMeshBuilder.js';
@@ -93,8 +108,20 @@
     buildingMaxHeight: 0,
     landmarkCount: 0,
     rooftopPropCount: 0,
+    landUseCounts: {},
+    landUseRatios: {},
   });
-  const notes = ref({ terrain: '', waterway: '', waterLevel: '' });
+  const notes = ref({ terrain: '', waterway: '', waterLevel: '', landUse: '' });
+
+  /** 用地构成图例：色值与地块面色同源，比例按面积口径 */
+  const landUseRows = computed(() =>
+    LAND_USE_ORDER.map((code) => ({
+      code,
+      name: LAND_USE_META[code].name,
+      color: LAND_USE_COLORS[code],
+      ratio: Math.round((stats.value.landUseRatios?.[code] || 0) * 100),
+    }))
+  );
 
   let scene3D = null;
   let terrainMesh = null;
@@ -202,6 +229,8 @@
         buildingMaxHeight: city.stats.buildingMaxHeight,
         landmarkCount: city.stats.landmarkCount,
         rooftopPropCount: city.stats.rooftopPropCount,
+        landUseCounts: city.stats.landUseCounts,
+        landUseRatios: city.stats.landUseRatios,
       };
 
       scene3D.invalidate();
@@ -371,6 +400,36 @@
         color: #fff;
         font-weight: 500;
       }
+    }
+  }
+
+  .hud-landuse {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 10px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    color: #9fb0bf;
+    font-size: 11px;
+  }
+
+  .hud-landuse-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+
+    i {
+      flex: 0 0 8px;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+
+    b {
+      margin-left: auto;
+      color: #fff;
+      font-weight: 500;
     }
   }
 

@@ -31,6 +31,7 @@
 
 import { clamp, fbm2D } from './noise.js';
 import { createPrng } from './prng.js';
+import { LAND_USE } from './landUse.js';
 
 export const DEFAULT_BUILDING_PARAMS = {
   // 层高：同时是"楼高必须是层高整数倍"的量化步长
@@ -94,6 +95,34 @@ export const FACADE_VARIANTS = {
   ribbon: 1,
   punched: 2,
 };
+
+/**
+ * 用地性质对层数的偏置
+ * 同一密度场下，办公楼要比住宅高、工业厂房要矮 —— 这是容积率差异的直接体现。
+ * 幅度刻意保守：偏置只调"同类地块之间的相对高低"，
+ * 城市整体的中心-外围梯度仍由 density 掌握，否则中心区会被工业拉平。
+ */
+const LAND_USE_FLOOR_BIAS = {
+  [LAND_USE.RESIDENTIAL]: 0.82,
+  [LAND_USE.COMMERCIAL]: 1.25,
+  [LAND_USE.BUSINESS]: 1.35,
+  [LAND_USE.INDUSTRIAL]: 0.45,
+};
+
+/**
+ * 按用地性质挑立面变体
+ * 住宅与工业都是点窗（工业甚至是高侧窗），办公偏横条窗与幕墙，
+ * 商业留给高度判断 —— 底商 + 塔楼的组合在高度上已经能区分开。
+ */
+function pickFacade(floors, landUse) {
+  if (landUse === LAND_USE.RESIDENTIAL || landUse === LAND_USE.INDUSTRIAL) {
+    return FACADE_VARIANTS.punched;
+  }
+  if (landUse === LAND_USE.BUSINESS) {
+    return floors >= 14 ? FACADE_VARIANTS.glass : FACADE_VARIANTS.ribbon;
+  }
+  return floors >= 18 ? FACADE_VARIANTS.glass : floors >= 8 ? FACADE_VARIANTS.ribbon : FACADE_VARIANTS.punched;
+}
 
 /**
  * 取多边形最长边的单位方向，作为建筑朝向基准
@@ -203,8 +232,16 @@ export function buildBuildings({ lots, halfSize = 1000, seed = 1, params = {} })
   const buildings = [];
   let vacantCount = 0;
   let tooSmallCount = 0;
+  let greenSkippedCount = 0;
 
   for (const lot of lots) {
+    // 绿地不放楼。先于留空判定，否则绿地会被统计成"闲置地块"，
+    // 把用地构成的账算错（绿地是规划结果，不是没盖起来）
+    if (lot.landUse === LAND_USE.GREEN) {
+      greenSkippedCount++;
+      continue;
+    }
+
     // 留空：真实城市不会每块地都盖满
     if (prng.chance(cfg.vacantChance)) {
       vacantCount++;
@@ -262,9 +299,12 @@ export function buildBuildings({ lots, halfSize = 1000, seed = 1, params = {} })
     // 地块越小越容易起塔楼（容积率被压在一小块地上是真实规律）
     const areaFactor = clamp(1.25 - (lot.area / 900) * 0.55, 0.7, 1.25);
     const jitter = prng.range(1 - cfg.heightVariance, 1 + cfg.heightVariance);
+    const floorBias = LAND_USE_FLOOR_BIAS[lot.landUse] ?? 1;
 
     const floors = clamp(
-      Math.round(cfg.baseFloors + density * cfg.densityBoost * areaFactor * jitter),
+      Math.round(
+        (cfg.baseFloors + density * cfg.densityBoost * areaFactor * jitter) * floorBias
+      ),
       cfg.minFloors,
       cfg.maxFloors
     );
@@ -272,9 +312,9 @@ export function buildBuildings({ lots, halfSize = 1000, seed = 1, params = {} })
     const aspect = Math.max(halfW, halfD) / Math.max(0.001, Math.min(halfW, halfD));
     const prototypeId = pickPrototype({ floors, aspect, prng });
 
-    // 立面变体：高层幕墙、中层横条窗、低层点窗。
-    // 这条规则是"体量越高越可能用玻璃幕墙"的近似，真实项目由建筑性质决定
-    const facade = floors >= 18 ? FACADE_VARIANTS.glass : floors >= 8 ? FACADE_VARIANTS.ribbon : FACADE_VARIANTS.punched;
+    // 立面变体由用地性质决定（工业点窗、办公横条窗、住宅点窗）；
+    // 近似规则交给 pickFacade，真实项目由建筑性质与立面方案给定
+    const facade = pickFacade(floors, lot.landUse);
 
     // 幕墙的开间模数比住宅大：玻璃幕墙常见 4m 左右一格，
     // 点窗住宅/办公约 3.4m。模数写进 pitchScale，着色器就只需要一个乘法
@@ -333,6 +373,8 @@ export function buildBuildings({ lots, halfSize = 1000, seed = 1, params = {} })
       buildingCount: buildings.length,
       vacantLotCount: vacantCount,
       tooSmallLotCount: tooSmallCount,
+      // 因用地性质为绿地而跳过建房的地块数（与 vacant 区分开）
+      skippedGreenLotCount: greenSkippedCount,
     },
   };
 }

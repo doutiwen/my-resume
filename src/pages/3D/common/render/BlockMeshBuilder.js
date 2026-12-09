@@ -9,7 +9,8 @@
  * 为什么地块面要单独渲染而不是靠贴图
  *   地块是后续建筑的落位依据，先在视觉上把"每块地"分开，
  *   可以直接看出细分是否合理（有没有被切成长条碎块）。
- *   同时它天然成为后续"用地性质配色"的载体。
+ *   同时它天然成为"用地性质配色"的载体：每个地块按 R/C/B/M/G 上色，
+ *   整片城市在俯瞰时就能读出商业核心、居住片区、工业带与公园。
  *
  * 合批：台面 / 侧壁 / 地块面各合并成一个几何体，共 3 个 drawcall。
  */
@@ -34,6 +35,7 @@ import {
   smoothstep as smoothstepNode,
 } from 'three/tsl';
 import { centroid } from '../generator/polygon.js';
+import { LAND_USE_COLORS } from '../generator/landUse.js';
 
 /**
  * 台地铺装节点（P10）
@@ -71,12 +73,18 @@ function buildPavingColorNode(baseColor) {
 }
 
 // 台面：偏灰的城市地面色。要和草地明显区分开，
-// 否则台地与地形会糊成一片，看不出街区形态（P10 会换成用地性质配色）
+// 否则台地与地形会糊成一片，看不出街区形态。
+// 台面本身不承担用地信息 —— 用地性质由地块面表达
 const PLATFORM_COLOR = '#8a8574';
 // 侧壁：挡土墙的石材色，比台面暗一点
 const WALL_COLOR = '#6a6357';
-// 地块面基准色，比台面亮一点
+// 地块面兜底色（未标注用地性质时使用），比台面亮一点
 const LOT_BASE_COLOR = new Color('#98917e');
+
+// 用地性质 → 地块面色。色值来自生成层，和 HUD 图例共用同一份定义
+const LOT_LAND_USE_COLORS = Object.fromEntries(
+  Object.entries(LAND_USE_COLORS).map(([code, hex]) => [code, new Color(hex)])
+);
 
 /** 新建一个空缓冲 */
 const createBucket = () => ({ positions: [], indices: [] });
@@ -141,9 +149,12 @@ export class BlockMeshBuilder {
     // 2. 地块面：略高于台面 2cm，避免与台面共面闪烁
     for (const lot of lots) {
       // 用 id 末位字符做一个稳定的明暗偏移，形成地块拼块肌理。
-      // 幅度给到 ±12%：太小在远景里完全看不出来，会像一整块地
+      // 幅度给到 ±12%：太小在远景里完全看不出来，会像一整块地；
+      // 它叠加在用地性质色之上，作用是"同一用途的地块也有新旧之差"
       const seedChar = lot.id.charCodeAt(lot.id.length - 1) % 7;
       const variation = 0.88 + (seedChar / 7) * 0.24;
+
+      const baseColor = LOT_LAND_USE_COLORS[lot.landUse] || LOT_BASE_COLOR;
 
       const firstIndex = lotBucket.positions.length / 3;
       addPolygonFan(lotBucket, lot.polygon, lot.elevation + 0.02);
@@ -151,9 +162,9 @@ export class BlockMeshBuilder {
       const addedCount = lotBucket.positions.length / 3 - firstIndex;
       for (let i = 0; i < addedCount; i++) {
         lotColors.push(
-          LOT_BASE_COLOR.r * variation,
-          LOT_BASE_COLOR.g * variation,
-          LOT_BASE_COLOR.b * variation
+          baseColor.r * variation,
+          baseColor.g * variation,
+          baseColor.b * variation
         );
       }
     }

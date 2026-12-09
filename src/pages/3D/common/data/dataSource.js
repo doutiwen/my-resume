@@ -24,6 +24,7 @@ import { buildBlocks } from '../generator/blocks.js';
 import { buildLots } from '../generator/lots.js';
 import { buildBuildings, boostLandmarks } from '../generator/buildings.js';
 import { buildRooftops } from '../generator/rooftops.js';
+import { assignLandUse, LAND_USE_REAL_WORLD_NOTE } from '../generator/landUse.js';
 
 export const DEFAULT_CITY_OPTIONS = {
   seed: 20261208,
@@ -144,7 +145,18 @@ export function createCityDataSource(options = {}) {
       params: config.lotParams,
     });
 
-    // ⑪ 建筑体量：每个地块一栋楼（层数由中心度 + 噪声团块决定），映射到体量原型
+    // ⑪ 用地性质：控规分区 + 绿地识别。
+    // 必须在建筑之前：绿地不放楼，建筑的层数与立面也按用地性质偏置
+    const { stats: landUseStats } = assignLandUse({
+      lots,
+      halfSize,
+      seed: deriveSeed(tileSeed, 'landuse'),
+      riverField,
+      rivers: carvedRivers,
+      params: config.landUseParams,
+    });
+
+    // ⑫ 建筑体量：每个地块一栋楼（层数由中心度 + 噪声团块决定），映射到体量原型
     const { buildings, stats: buildingStats } = buildBuildings({
       lots,
       halfSize,
@@ -152,15 +164,15 @@ export function createCityDataSource(options = {}) {
       params: config.buildingParams,
     });
 
-    // ⑫ 地标：从已生成的高楼里挑几栋再拔高，撑起天际线。
-    // 必须在 ⑬ 之前：屋顶设备的可用屋面取决于最终原型（会被换成塔类原型）
+    // ⑬ 地标：从已生成的高楼里挑几栋再拔高，撑起天际线。
+    // 必须在 ⑭ 之前：屋顶设备的可用屋面取决于最终原型（会被换成塔类原型）
     const landmarkCount = boostLandmarks({
       buildings,
       seed: deriveSeed(tileSeed, 'landmarks'),
       params: config.landmarkParams,
     });
 
-    // ⑬ 屋顶设备：空调、水箱、电梯机房，贴在真实屋面上而不是建筑占位上
+    // ⑭ 屋顶设备：空调、水箱、电梯机房，贴在真实屋面上而不是建筑占位上
     const { props: rooftopProps, stats: rooftopStats } = buildRooftops({
       buildings,
       seed: deriveSeed(tileSeed, 'rooftops'),
@@ -207,6 +219,11 @@ export function createCityDataSource(options = {}) {
         buildingMaxHeight: maxHeight,
         landmarkCount,
         rooftopPropCount: rooftopStats.rooftopPropCount,
+        skippedGreenLotCount: buildingStats.skippedGreenLotCount,
+        // 用地构成：数目、面积与面积占比（规划口径用面积占比）
+        landUseCounts: landUseStats.counts,
+        landUseAreas: landUseStats.areas,
+        landUseRatios: landUseStats.ratios,
       },
       // 记录本次生成用的是哪套实现，供 UI 的「真实项目做法」说明区展示
       providers: {
@@ -218,6 +235,7 @@ export function createCityDataSource(options = {}) {
           terrain: terrainProvider.realWorldNote,
           waterway: waterwayProvider.realWorldNote,
           waterLevel: waterLevelProvider.realWorldNote,
+          landUse: LAND_USE_REAL_WORLD_NOTE,
           modifiers: terrainModifiers.map((m) => m.realWorldNote),
         },
       },
