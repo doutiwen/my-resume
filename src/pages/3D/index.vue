@@ -1,4 +1,9 @@
 <template>
+  <!--
+    程序化城市页面（模块说明见 ./README.md）
+    本文件只负责"编排"：调用生成管线、挂载/释放渲染层、驱动动画与相机、处理拾取与图层。
+    生成算法在 common/generator，着色器与几何在 common/render，这里不写其中任何一类代码。
+  -->
   <!-- 本页不套 MenuLayout：三维场景需要铺满整个窗口，左侧菜单会挤压画布 -->
   <div class="city-page">
     <div
