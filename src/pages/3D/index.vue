@@ -3,13 +3,32 @@
   <div class="city-page">
     <div ref="canvasHost" class="canvas-host"></div>
 
-    <!-- 批次 12 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
+    <!-- 批次 13 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
     <div class="hud">
-      <div class="hud-title">程序化城市 · 批次 12</div>
+      <div class="hud-title">程序化城市 · 批次 13</div>
 
       <label class="hud-row">
         <span>种子</span>
         <input v-model.number="seed" type="number" min="1" :disabled="generating" />
+      </label>
+
+      <!-- 时段：6 点日出、18 点日落，改时间会同步太阳方位与水面高光 -->
+      <label class="hud-row hud-range">
+        <span>时段</span>
+        <input
+          v-model.number="hour"
+          type="range"
+          min="6"
+          max="18"
+          step="0.1"
+          @input="applyTimeOfDay"
+        />
+        <b class="hud-hour">{{ hourLabel }}</b>
+      </label>
+
+      <label class="hud-toggle">
+        <input v-model="waterAnimated" type="checkbox" @change="syncWaterAnimation" />
+        <span>水面流动</span>
       </label>
 
       <div class="hud-actions">
@@ -96,6 +115,9 @@
   const errorMessage = ref('');
   // 实际使用的渲染后端：webgpu / webgl（WebGPU 不可用时自动回落）
   const backend = ref('webgpu');
+  // 一天中的时刻（小时）与水面动画开关
+  const hour = ref(15);
+  const waterAnimated = ref(true);
 
   // 本页没有侧边栏导航，用一个固定的返回入口回首页
   const router = useRouter();
@@ -157,6 +179,59 @@
   let bridgeMesh = null;
 
   const formatNumber = (value) => (value ?? 0).toLocaleString('en-US');
+
+  /** 时段标签：15.5 → 15:30 */
+  const hourLabel = computed(() => {
+    const h = Math.floor(hour.value);
+    const m = Math.round((hour.value - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  });
+
+  let waterAnimationHandle = null;
+  let waterElapsed = 0;
+  let lastWaterFrame = 0;
+
+  /**
+   * 水面动画驱动
+   * 用 rAF 自己控节奏而不是让渲染器全速跑：水面波纹 30fps 足够，
+   * GPU 占用减半，且不影响相机交互（交互仍会唤醒帧循环）。
+   */
+  function startWaterAnimation() {
+    if (waterAnimationHandle || !scene3D) return;
+    scene3D.setContinuous(true);
+    lastWaterFrame = performance.now();
+
+    const tick = (now) => {
+      waterAnimationHandle = requestAnimationFrame(tick);
+      if (now - lastWaterFrame < 1000 / 30) return;
+      const delta = Math.min(0.1, (now - lastWaterFrame) / 1000);
+      lastWaterFrame = now;
+      waterElapsed += delta;
+      if (waterSurface?.advance(waterElapsed)) {
+        scene3D.invalidate();
+      }
+    };
+
+    waterAnimationHandle = requestAnimationFrame(tick);
+  }
+
+  function stopWaterAnimation() {
+    if (waterAnimationHandle) cancelAnimationFrame(waterAnimationHandle);
+    waterAnimationHandle = null;
+    scene3D?.setContinuous(false);
+  }
+
+  function syncWaterAnimation() {
+    if (waterAnimated.value) startWaterAnimation();
+    else stopWaterAnimation();
+  }
+
+  /** 把时段同步给场景光照与水面高光方向 */
+  function applyTimeOfDay() {
+    if (!scene3D) return;
+    const direction = scene3D.setTimeOfDay(hour.value);
+    waterSurface?.setSunDirection(direction.x, direction.y, direction.z);
+  }
 
   /** 清空上一份地形、水面、路网、街区与建筑，避免切种子后残留 */
   function disposeCity() {
@@ -233,6 +308,8 @@
 
       waterSurface = new WaterSurface();
       scene3D.scene.add(waterSurface.build(city));
+      // 水面建好之后再同步太阳方向，否则高光方向会停留在默认值
+      applyTimeOfDay();
 
       roadMeshBuilder = new RoadMeshBuilder();
       scene3D.scene.add(roadMeshBuilder.build(city));
@@ -292,6 +369,9 @@
       scene3D.invalidate();
       // 等渲染帧结束后再取 renderer.info
       requestAnimationFrame(refreshRenderStats);
+
+      // 水面动画在数据就绪后再启动，避免对空场景空转
+      if (waterAnimated.value) startWaterAnimation();
     } catch (error) {
       console.error('[3D] 生成失败:', error);
       errorMessage.value = `生成失败：${error?.message || error}`;
@@ -325,7 +405,8 @@
   });
 
   onUnmounted(() => {
-    // 先释放内容，再释放场景壳
+    // 先停动画与内容，再释放场景壳
+    stopWaterAnimation();
     if (scene3D) {
       disposeCity();
       scene3D.dispose();
@@ -405,6 +486,45 @@
       &:focus {
         border-color: #4a9eda;
       }
+    }
+  }
+
+  .hud-range {
+    input[type='range'] {
+      flex: 1;
+      min-width: 0;
+      height: 4px;
+      padding: 0;
+      border: none;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.18);
+      accent-color: #4a9eda;
+      cursor: pointer;
+    }
+
+    .hud-hour {
+      flex: 0 0 38px;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  .hud-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    color: #9fb0bf;
+    font-size: 12px;
+    cursor: pointer;
+
+    input {
+      margin: 0;
+      accent-color: #4a9eda;
+      cursor: pointer;
     }
   }
 

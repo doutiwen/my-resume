@@ -43,14 +43,17 @@
  *     · 色调映射与输出色彩空间由渲染器统一处理，不用再手写 tonemapping/colorspace 片段
  *   TSL 的好处是同一份节点图既能编译成 WGSL（WebGPU）也能编译成 GLSL（WebGL2 回退）。
  *
- * 五、已知不足（后续 P12 再处理，本批次刻意不做）
- *   · 没有实时平面反射（Reflector），只有固定水色 + 菲涅尔近似，
- *     所以"水面上映出城市"这件事目前是缺的
- *   · 波纹是静态的（世界坐标正弦），不会随时间流动
- *   · 没有折射 / 水下扭曲
- *   · 默认机位下镜面高光几乎打不出来：太阳方向与视线方向的半程向量
- *     与水面法线夹角偏大，pow(·, 96) 后衰减到接近 0
- *   这些是"看起来还不够水"的主要原因，属于设计缺口，不是参数没调对。
+ * 五、P12 已补的两件事与仍然缺的
+ *   已补：
+ *     · 流动波纹：两组不同速度 / 方向的正弦波叠加，法线随时间摆动，
+ *       高光被打碎成沿水流移动的鳞片
+ *     · 岸边泡沫：用水深属性圈出浅水带，再叠一层随时间漂移的噪声，
+ *       靠岸处抬 alpha 并混入灰白，水面与河岸之间不再是一条生硬的淡出线
+ *   仍缺（属真实感上限，不是参数问题）：
+ *     · 没有实时平面反射（Reflector），水面映不出城市
+ *     · 没有折射 / 水下扭曲
+ *     · 默认机位下太阳高光偏弱（视线与半程向量夹角偏大）
+ *   这些留给后续按需追加，不影响当前观感成立。
  *
  * 六、坐标与单位
  *   · 全部使用生成层的局部平面坐标，单位米，y 轴朝上
@@ -80,11 +83,13 @@ import {
   dot,
   pow,
   clamp,
+  max,
   mix,
   smoothstep,
   sin,
   cos,
   abs,
+  fwidth,
 } from 'three/tsl';
 
 export class WaterSurface {
@@ -93,6 +98,11 @@ export class WaterSurface {
     this.object3d = new Group();
     // 记录所有水面 Mesh，dispose 时逐个释放几何与材质
     this.meshes = [];
+    this.materials = [];
+
+    // 所有河道共用同一个时间与太阳方向：两条水面的波纹相位必须一致
+    this.uTime = uniform(0);
+    this.uSunDirection = uniform(new Vector3(-0.556, 0.679, 0.479).normalize());
   }
 
   /**
@@ -104,6 +114,7 @@ export class WaterSurface {
    *   uSky          天空反射色，需与 Scene3D 的雾色/地平线色一致，否则水面会从雾里"跳"出来
    *   uSunColor     太阳高光色
    *   uSunDirection 由水面指向太阳的单位向量，必须与场景平行光方向一致
+   *                  （Scene3D.setTimeOfDay 之后由 index.vue 同步过来）
    *   uMaxDepth     深浅过渡的参考水深。设为 depth × 0.45，
    *                 让深色更早饱和，河心才能读出暗青而不是一片浅灰
    *
@@ -114,10 +125,8 @@ export class WaterSurface {
     const uDeep = uniform(new Color('#123c4a'));
     const uSky = uniform(new Color('#cadbe8'));
     const uSunColor = uniform(new Color('#fff2dc'));
-    // 与 Scene3D 里平行光位置一致的方向（由水面指向太阳）
-    // Scene3D 的平行光在 (-720, 880, 620)，归一化后即下面的值。
-    // 后续把光照做成可调时，这里应改为从光源实例读取。
-    const uSunDirection = uniform(new Vector3(-0.556, 0.679, 0.479).normalize());
+    const uSunDirection = this.uSunDirection;
+    const uTime = this.uTime;
     const uMaxDepth = uniform(Math.max(1, river.depth * 0.45));
 
     // 顶点属性：该顶点处的水深（米），在 build() 里生成期算好
@@ -126,10 +135,13 @@ export class WaterSurface {
     // ---- 1. 法线扰动 ----
     // 放样出来的水面法线是完全平坦的，直接拿来算高光会在整片水面上
     // 糊成一整块均匀亮斑，一眼看出是塑料板。
-    // 这里用世界坐标的两组正弦叠加做静态起伏，把高光打碎成条带。
+    // 这里叠两组不同速度与方向的正弦波：相位里带 uTime，
+    // 法线就会随时间摆动，高光被打碎成"沿水流移动的鳞片"。
     // 必须用世界坐标而不是模型坐标，否则整个水面节点被平移后波纹会跟着走。
-    const wobbleX = sin(positionWorld.x.mul(0.085).add(positionWorld.z.mul(0.052))).mul(0.06);
-    const wobbleZ = cos(positionWorld.x.mul(0.061).sub(positionWorld.z.mul(0.079))).mul(0.06);
+    const phaseA = positionWorld.x.mul(0.32).add(positionWorld.z.mul(0.19)).sub(uTime.mul(1.7));
+    const phaseB = positionWorld.x.mul(0.14).sub(positionWorld.z.mul(0.27)).add(uTime.mul(2.4));
+    const wobbleX = sin(phaseA).mul(0.055).add(sin(phaseB).mul(0.035));
+    const wobbleZ = cos(phaseA).mul(0.055).add(cos(phaseB).mul(0.035));
     const normal = normalize(normalWorld.add(vec3(wobbleX, 0, wobbleZ)));
 
     // ---- 2. 深浅渐变 ----
@@ -165,6 +177,30 @@ export class WaterSurface {
     const finalColor = colorAfterFresnel.add(uSunColor.mul(specular).mul(1.4));
     const finalAlpha = mix(alphaAfterFresnel, float(1), specular);
 
+    // ---- 6. 岸边泡沫 ----
+    // 泡沫带只出现在浅水侧：用 aDepth 圈出 0.25~2.2m 的浅水带，
+    // 再叠一层随时间漂移的干涉噪声，让泡沫断续、成团，而不是一条均匀白边。
+    // 关键在 alpha：岸线淡出会让浅水区接近全透明，
+    // 泡沫必须自己把 alpha 抬起来，否则"白沫"会被淡出一起抹掉。
+    const foamBand = smoothstep(float(0.2), float(1.3), depth).oneMinus();
+    const foamPattern = sin(positionWorld.x.mul(0.9).add(positionWorld.z.mul(0.6)).sub(uTime.mul(2.2)))
+      .mul(sin(positionWorld.z.mul(0.7).sub(positionWorld.x.mul(0.4)).add(uTime.mul(1.4))))
+      .mul(0.5)
+      .add(0.5);
+    // 远处一个像素跨过几十厘米时，泡沫的花纹只会闪成噪点，按像素足迹淡出
+    const pixelSize = fwidth(positionWorld.x).add(fwidth(positionWorld.z));
+    const foamFade = smoothstep(float(0.3), float(0.9), pixelSize).oneMinus();
+    const foam = foamBand
+      .mul(smoothstep(float(0.3), float(0.85), foamPattern))
+      .mul(foamFade);
+    const foamColor = new Color('#e8f0ea');
+    const colorWithFoam = mix(
+      finalColor,
+      vec3(foamColor.r, foamColor.g, foamColor.b),
+      foam.mul(0.65)
+    );
+    const alphaWithFoam = max(finalAlpha, foam.mul(0.72));
+
     const material = new MeshBasicNodeMaterial({
       // 半透明水面：不写深度，避免挡住水下的河床；双面渲染，
       // 因为水面带在弯道处局部可能反向，单面会在这些位置漏出空洞
@@ -174,8 +210,10 @@ export class WaterSurface {
     });
 
     // 颜色与不透明度分别接到节点输入上
-    material.colorNode = finalColor;
-    material.opacityNode = finalAlpha;
+    material.colorNode = colorWithFoam;
+    material.opacityNode = alphaWithFoam;
+
+    this.materials.push(material);
 
     return material;
   }
@@ -196,6 +234,10 @@ export class WaterSurface {
     // 会看到一条笔直的硬边。外扩到岸坡上之后，水深自然衰减到 0，
     // 由岸线淡出收边，边界就变成柔和的了。
     const edgeMargin = 0.55;
+    // 每个横截面的采样点数。至少 5 个，否则水深在整条河宽上只是两岸值的线性插值：
+    // 河心读不出"深"，岸边泡沫也会被插值摊到全河面（实测铺满整条河的网格状白纹）。
+    // 9 个点约 26m 一个采样，对 170m 宽的河面足够刻画深槽与岸坡
+    const CROSS_SAMPLES = 9;
 
     for (const river of rivers) {
       // 没有水位就无法确定水面高程（真实数据路径下也可能暂时缺失），跳过
@@ -204,16 +246,17 @@ export class WaterSurface {
       const halfWidth = river.halfWidth + river.bankWidth * edgeMargin;
       const pts = river.centerline;
       const n = pts.length;
+      const stride = CROSS_SAMPLES;
 
-      // 每条横截面 2 个顶点（左 / 右），所以顶点数是 n * 2
-      const positions = new Float32Array(n * 2 * 3);
-      const uvs = new Float32Array(n * 2 * 2);
-      // 自定义顶点属性：水深。着色器靠它做深浅渐变与岸线淡出
-      const depths = new Float32Array(n * 2);
-      // 每两段横截面之间 1 个四边形 = 2 个三角形 = 6 个索引
-      const indices = new Uint32Array((n - 1) * 6);
+      const vertexCount = n * stride;
+      const positions = new Float32Array(vertexCount * 3);
+      const uvs = new Float32Array(vertexCount * 2);
+      // 自定义顶点属性：水深。着色器靠它做深浅渐变、岸线淡出与岸边泡沫
+      const depths = new Float32Array(vertexCount);
+      // 每段横截面之间 (CROSS_SAMPLES-1) 个四边形，每个 6 个索引
+      const indices = new Uint32Array((n - 1) * (stride - 1) * 6);
 
-      // 沿程累计距离，用于生成纵向 UV（P12 做流动波纹时要靠它）
+      // 沿程累计距离，用于生成纵向 UV（流动波纹按它推进）
       let travelled = 0;
 
       for (let i = 0; i < n; i++) {
@@ -240,46 +283,47 @@ export class WaterSurface {
           travelled += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
         }
 
-        // 左右两个顶点。side=0 取 +法线方向（左岸），side=1 取反方向（右岸）
-        for (let side = 0; side < 2; side++) {
-          const sign = side === 0 ? 1 : -1;
+        // 横截面从 +法线（左岸）到 −法线（右岸）均匀取样
+        for (let k = 0; k < stride; k++) {
+          const u = k / (stride - 1);
+          const sign = 1 - 2 * u;
           const vx = p[0] + nx * halfWidth * sign;
           const vz = p[1] + nz * halfWidth * sign;
 
-          const vi = i * 2 + side;
+          const vi = i * stride + k;
           positions[vi * 3] = vx;
           // 水面高程整条横截面一致：这一段水是平的，只有纵向才有坡降
           positions[vi * 3 + 1] = waterY;
           positions[vi * 3 + 2] = vz;
 
           // u 沿横向（0 左岸 / 1 右岸），v 沿里程。
-          // 这种 UV 定义的好处是横向位置与水面宽度解耦，
-          // P12 做波纹和岸边泡沫时不用随河宽改参数。
-          uvs[vi * 2] = side;
+          // 这种 UV 定义的好处是横向位置与水面宽度解耦，波纹与泡沫不用随河宽改参数
+          uvs[vi * 2] = u;
           uvs[vi * 2 + 1] = travelled / 40;
 
           // 水深 = 水面高程 − 河床高程。
-          // 河岸上的顶点会算出负数，钳到 0 交给着色器做淡出。
+          // 河岸上的顶点会算出负数，钳到 0 交给着色器做淡出
           const bedY = terrain.sampleHeight(vx, vz);
           depths[vi] = Math.max(0, waterY - bedY);
         }
       }
 
-      // 索引：每段两个三角形，绕序保证法线朝上
-      //   a=左(i) b=右(i) c=左(i+1) d=右(i+1)
-      //   (a,c,b) 与 (b,c,d) 的叉积均指向 +y
-      let k = 0;
+      // 索引：横截面相邻两点 × 纵向相邻两站构成一个四边形
+      // 绕序保证法线朝上：a=左站、b=右站、c=下一站左、d=下一站右
+      let cursor = 0;
       for (let i = 0; i < n - 1; i++) {
-        const a = i * 2;
-        const b = a + 1;
-        const c = a + 2;
-        const d = a + 3;
-        indices[k++] = a;
-        indices[k++] = c;
-        indices[k++] = b;
-        indices[k++] = b;
-        indices[k++] = c;
-        indices[k++] = d;
+        for (let k = 0; k < stride - 1; k++) {
+          const a = i * stride + k;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          indices[cursor++] = a;
+          indices[cursor++] = c;
+          indices[cursor++] = b;
+          indices[cursor++] = b;
+          indices[cursor++] = c;
+          indices[cursor++] = d;
+        }
       }
 
       const geometry = new BufferGeometry();
@@ -306,6 +350,21 @@ export class WaterSurface {
     return this.object3d;
   }
 
+  /**
+   * 推进水面时间
+   * @param {number} elapsed 秒（从动画开始累计，不是帧间隔）
+   * @returns {boolean} 是否有水面需要重绘
+   */
+  advance(elapsed) {
+    this.uTime.value = elapsed;
+    return this.meshes.length > 0;
+  }
+
+  /** 同步太阳方向（单位向量：由水面指向太阳） */
+  setSunDirection(x, y, z) {
+    this.uSunDirection.value.set(x, y, z).normalize();
+  }
+
   /** 释放所有水面资源（换种子重新生成时必须调用，否则会泄漏 GPU 资源） */
   dispose() {
     for (const mesh of this.meshes) {
@@ -314,5 +373,6 @@ export class WaterSurface {
       mesh.material.dispose();
     }
     this.meshes = [];
+    this.materials = [];
   }
 }

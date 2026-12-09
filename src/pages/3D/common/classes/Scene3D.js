@@ -26,6 +26,7 @@ import {
   WebGPURenderer,
   Fog,
   Color,
+  Vector3,
   CanvasTexture,
   EquirectangularReflectionMapping,
   SRGBColorSpace,
@@ -48,6 +49,16 @@ const SKY_GROUND = '#7a8792';
 // 雾色与地平线一致，远处地形才能自然融进天空
 const FOG_COLOR = '#cadbe8';
 
+// 太阳弧线：6 点日出、12 点最高、18 点日落
+const SUNRISE_HOUR = 6;
+const SUNSET_HOUR = 18;
+const SUN_DISTANCE = 1500;
+// 低角度与正午的太阳色：低角度偏橙，正午偏暖白
+const SUN_LOW_COLOR = '#ff9a5f';
+const SUN_HIGH_COLOR = '#fff2dc';
+// 黄昏雾色，与白昼雾色按太阳高度插值
+const FOG_DUSK_COLOR = '#d9b49c';
+
 export class Scene3D {
   constructor(container) {
     this.container = container;
@@ -61,6 +72,11 @@ export class Scene3D {
     this.pmremGenerator = null;
     this.envRenderTarget = null;
     this.sunLight = null;
+    this.hemiLight = null;
+    // 一天中的时刻（6~18 时），默认下午三点，与旧版固定光位接近
+    this.timeOfDay = 15;
+    // 持续渲染：水面动画期间保持帧循环，静止时仍可停帧
+    this.continuous = false;
 
     this.resizeObserver = null;
     // 帧循环是否在跑。setAnimationLoop(null) 之后置 false
@@ -208,10 +224,10 @@ export class Scene3D {
     const hemiLight = new HemisphereLight(0xbcd7ea, 0x5a5345, 0.38);
     hemiLight.position.set(0, 600, 0);
     this.scene.add(hemiLight);
+    this.hemiLight = hemiLight;
 
-    // 主光源：略偏侧光，让山体产生长投影
+    // 主光源：位置、色温、强度由 setTimeOfDay 统一驱动
     const sun = new DirectionalLight(0xfff2dc, 1.7);
-    sun.position.set(-720, 880, 620);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0004;
@@ -229,6 +245,69 @@ export class Scene3D {
     this.scene.add(sun);
     this.scene.add(sun.target);
     this.sunLight = sun;
+
+    // 初始时刻在光源建好之后再应用，保证只维护一套光位公式
+    this.setTimeOfDay(this.timeOfDay);
+  }
+
+  /**
+   * 设置一天中的时刻（6~18 时）
+   *
+   * 只改三样东西：太阳方向、太阳色温/强度、曝光与雾色。
+   * 天空渐变贴图与 PMREM 环境贴图不重建 —— 一次重建要几毫秒，
+   * 拖动滑杆时会明显卡顿，而"光从哪边来"才是人眼最先读到的信息。
+   *
+   * @param {number} hour 小时（会被钳到 6~18）
+   * @returns {Vector3} 由场景指向太阳的单位向量，供水面高光同步
+   */
+  setTimeOfDay(hour) {
+    const h = Math.min(SUNSET_HOUR, Math.max(SUNRISE_HOUR, hour));
+    this.timeOfDay = h;
+
+    const t = (h - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR);
+    // 太阳高度：日出日落为 0，正午为 1
+    const elevation = Math.sin(Math.PI * t);
+
+    if (this.sunLight) {
+      // 沿东→西的圆弧走，另给一个固定的南向偏移，
+      // 让影子始终带南北分量，不会在正午变成一条正东西的细线
+      const azimuth = Math.PI * t;
+      this.sunLight.position.set(
+        Math.cos(azimuth) * SUN_DISTANCE,
+        160 + elevation * 960,
+        520
+      );
+      this.sunLight.target.position.set(0, 0, 0);
+      this.sunLight.target.updateMatrixWorld();
+
+      this.sunLight.intensity = 0.35 + elevation * 1.35;
+      this.sunLight.color
+        .set(SUN_LOW_COLOR)
+        .lerp(new Color(SUN_HIGH_COLOR), elevation);
+    }
+
+    if (this.hemiLight) {
+      this.hemiLight.intensity = 0.2 + elevation * 0.22;
+    }
+
+    if (this.renderer) {
+      this.renderer.toneMappingExposure = 0.9 + elevation * 0.15;
+    }
+
+    if (this.scene?.fog) {
+      this.scene.fog.color
+        .set(FOG_DUSK_COLOR)
+        .lerp(new Color(FOG_COLOR), elevation);
+    }
+
+    if (this.scene) {
+      // 环境反射强度随太阳高度收放，日落时整体压暗
+      this.scene.environmentIntensity = 0.35 + elevation * 0.25;
+    }
+
+    this.invalidate();
+
+    return this.sunLight ? this.sunLight.position.clone().normalize() : new Vector3(0, 1, 0);
   }
 
   createControls() {
@@ -284,6 +363,20 @@ export class Scene3D {
     this.startLoop();
   }
 
+  /**
+   * 持续渲染开关（水面波纹动画用）
+   * 开启后帧循环不会在静止时自动停掉；关闭时补一帧再停，
+   * 保证切换开关的瞬间画面状态是最终状态。
+   */
+  setContinuous(enabled) {
+    this.continuous = Boolean(enabled);
+    if (this.continuous) {
+      this.startLoop();
+    } else {
+      this.invalidate();
+    }
+  }
+
   /** 启动帧循环（已在运行则忽略） */
   startLoop() {
     if (this.loopActive || !this.renderer) return;
@@ -326,8 +419,9 @@ export class Scene3D {
       this.needsRender = false;
     }
 
-    // 没有待渲染内容且阻尼已停 → 彻底停掉帧循环
-    if (!this.needsRender && !cameraChanged) {
+    // 没有待渲染内容且阻尼已停 → 彻底停掉帧循环。
+    // 水面动画开着时（continuous）保留循环，由外部按节奏调用 invalidate
+    if (!this.needsRender && !cameraChanged && !this.continuous) {
       this.stopLoop();
     }
   }
