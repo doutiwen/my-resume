@@ -177,6 +177,26 @@ export function buildRiverField({ rivers, halfSize, resolution }) {
     dist[i] = dist2[i] === Infinity ? Infinity : Math.sqrt(dist2[i]);
   }
 
+  return createRiverField({ resolution: res, cell, halfSize, dist, along });
+}
+
+/**
+ * 把距离场栅格包装成可采样对象
+ *
+ * 与 createTerrainField 同一思路：数据（栅格）与采样逻辑分离。
+ * Worker 里只传 Float32Array，主线程用同一份工厂重建采样函数，
+ * 两边算出来的距离与沿程参数逐位一致，不依赖任何闭包或全局状态。
+ *
+ * @param {object} options
+ * @param {number} options.resolution 栅格边长
+ * @param {number} options.cell 栅格间距（米）
+ * @param {number} options.halfSize 世界半径
+ * @param {Float32Array} options.dist 到河道中心线的距离
+ * @param {Float32Array} options.along 沿程参数 0~1
+ */
+export function createRiverField({ resolution, cell, halfSize, dist, along }) {
+  const res = resolution;
+
   /** 双线性采样距离场 */
   function sampleDistance(x, z) {
     const gx = clamp((x + halfSize) / cell, 0, res - 1);
@@ -221,7 +241,7 @@ export function buildRiverField({ rivers, halfSize, resolution }) {
     return top + (bottom - top) * tz;
   }
 
-  return { resolution: res, cell, dist, along, sampleDistance, sampleAlong };
+  return { resolution: res, cell, halfSize, dist, along, sampleDistance, sampleAlong };
 }
 
 /** 一维滑动平均 */
@@ -281,6 +301,15 @@ export function buildWaterLevelProfile({ river, terrain }) {
     levels[i] = prev - river.clearance;
   }
 
+  return createWaterLevelProfile({ samples, levels });
+}
+
+/**
+ * 把一张水位表包装成可采样对象
+ * Worker 只传 levels 数组，主线程用同一份工厂重建 sampleLevel，
+ * 保证水面几何、河床开挖与地形湿带在两条执行路径上取到完全相同的水位。
+ */
+export function createWaterLevelProfile({ samples, levels, source = 'derived' }) {
   /**
    * 按沿程参数 t 线性插值取水位
    * 水面几何、河床开挖、地形湿带三处都调用它，保证用的是同一份水位
@@ -293,7 +322,7 @@ export function buildWaterLevelProfile({ river, terrain }) {
     return levels[i0] + (levels[i1] - levels[i0]) * f;
   }
 
-  return { samples, levels, sampleLevel, source: 'derived' };
+  return { samples, levels, sampleLevel, source };
 }
 
 /**

@@ -43,17 +43,17 @@
  *     · 色调映射与输出色彩空间由渲染器统一处理，不用再手写 tonemapping/colorspace 片段
  *   TSL 的好处是同一份节点图既能编译成 WGSL（WebGPU）也能编译成 GLSL（WebGL2 回退）。
  *
- * 五、P12 已补的两件事与仍然缺的
+ * 五、已补的三件事与仍然缺的
  *   已补：
  *     · 流动波纹：两组不同速度 / 方向的正弦波叠加，法线随时间摆动，
  *       高光被打碎成沿水流移动的鳞片
  *     · 岸边泡沫：用水深属性圈出浅水带，再叠一层随时间漂移的噪声，
  *       靠岸处抬 alpha 并混入灰白，水面与河岸之间不再是一条生硬的淡出线
- *   仍缺（属真实感上限，不是参数问题）：
- *     · 没有实时平面反射（Reflector），水面映不出城市
- *     · 没有折射 / 水下扭曲
- *     · 默认机位下太阳高光偏弱（视线与半程向量夹角偏大）
- *   这些留给后续按需追加，不影响当前观感成立。
+ *     · 平面反射：WaterReflection 用镜像机位把场景渲进半分辨率贴图，
+ *       这里按屏幕坐标采样，按菲涅尔权重混入水色
+ *   仍缺：
+ *     · 折射 / 水下扭曲
+ *     · 反射镜面取全河平均水位，4% 的纵向坡降会让上下游端有米级偏差
  *
  * 六、坐标与单位
  *   · 全部使用生成层的局部平面坐标，单位米，y 轴朝上
@@ -74,6 +74,9 @@ import {
 import {
   attribute,
   uniform,
+  texture,
+  screenUV,
+  vec2,
   vec3,
   float,
   positionWorld,
@@ -103,6 +106,9 @@ export class WaterSurface {
     // 所有河道共用同一个时间与太阳方向：两条水面的波纹相位必须一致
     this.uTime = uniform(0);
     this.uSunDirection = uniform(new Vector3(-0.556, 0.679, 0.479).normalize());
+    // 平面反射开关（0/1）。用 uniform 而不是重建材质，切换时不会触发着色器重编译
+    this.uReflectionEnabled = uniform(1);
+    this.reflection = null;
   }
 
   /**
@@ -119,8 +125,9 @@ export class WaterSurface {
    *                 让深色更早饱和，河心才能读出暗青而不是一片浅灰
    *
    * @param {object} river 河道参数（只用到 depth）
+   * @param {object} [reflection] 平面反射对象（含 texture），为空时退回纯菲涅尔近似
    */
-  createMaterial(river) {
+  createMaterial(river, reflection = null) {
     const uShallow = uniform(new Color('#7fa9ac'));
     const uDeep = uniform(new Color('#123c4a'));
     const uSky = uniform(new Color('#cadbe8'));
@@ -168,14 +175,28 @@ export class WaterSurface {
     const colorAfterFresnel = mix(baseColor, uSky, fresnel.mul(0.38));
     const alphaAfterFresnel = mix(alphaAfterShore, float(1), fresnel.mul(0.35));
 
+    // ---- 4b. 平面反射 ----
+    // 反射贴图由 WaterReflection 用镜像机位渲好；这里按屏幕坐标采样。
+    // 法线扰动顺带把采样位置推一下，反射会随波纹轻微晃动，
+    // 否则看起来像在玻璃上贴了一张城市照片。
+    let colorWithReflection = colorAfterFresnel;
+    let alphaWithReflection = alphaAfterFresnel;
+    if (reflection) {
+      const offset = vec2(wobbleX, wobbleZ).mul(0.08);
+      const reflected = texture(reflection.texture, screenUV.add(offset));
+      const reflectionWeight = fresnel.mul(0.55).mul(this.uReflectionEnabled);
+      colorWithReflection = mix(colorAfterFresnel, reflected.rgb, reflectionWeight);
+      alphaWithReflection = mix(alphaAfterFresnel, float(1), reflectionWeight);
+    }
+
     // ---- 5. 太阳镜面高光 ----
     // 用 Blinn-Phong 的半程向量形式：halfDir 越接近法线，高光越强。
     // 指数 96 让亮带很窄很碎，像阳光在微波上的反射；
     // 想让它更"油亮"就降到 32~48，想更"扎"就升到 128 以上。
     const halfDir = normalize(uSunDirection.add(viewDir));
     const specular = pow(clamp(dot(normal, halfDir), float(0), float(1)), float(96));
-    const finalColor = colorAfterFresnel.add(uSunColor.mul(specular).mul(1.4));
-    const finalAlpha = mix(alphaAfterFresnel, float(1), specular);
+    const finalColor = colorWithReflection.add(uSunColor.mul(specular).mul(1.4));
+    const finalAlpha = mix(alphaWithReflection, float(1), specular);
 
     // ---- 6. 岸边泡沫 ----
     // 泡沫带只出现在浅水侧：用 aDepth 圈出 0.25~2.2m 的浅水带，
@@ -225,9 +246,13 @@ export class WaterSurface {
    * @param {object} city.terrain   已开挖后的地形，用于反查河床高程算水深
    * @returns {Group}
    */
-  build(city) {
+  build(city, { reflection = null } = {}) {
     const { rivers, terrain } = city;
     if (!rivers?.length) return this.object3d;
+
+    this.reflection = reflection;
+    let levelSum = 0;
+    let levelCount = 0;
 
     // 水面带宽相对河床外扩的比例。
     // 之所以要外扩：河床半宽处仍有 2~3m 水深，如果水面刚好在河床边缘截断，
@@ -278,6 +303,8 @@ export class WaterSurface {
         // 该横截面处的水面高程。t 以顶点序号归一化，与距离场里的 along 口径一致
         const t = n > 1 ? i / (n - 1) : 0;
         const waterY = river.waterLevel.sampleLevel(t);
+        levelSum += waterY;
+        levelCount++;
 
         if (i > 0) {
           travelled += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
@@ -336,7 +363,7 @@ export class WaterSurface {
       // 显式算包围球：后续加视锥剔除与分块调度时要用
       geometry.computeBoundingSphere();
 
-      const mesh = new Mesh(geometry, this.createMaterial(river));
+      const mesh = new Mesh(geometry, this.createMaterial(river, reflection));
       mesh.name = `water-${river.id}`;
       // 排在所有不透明物体之后渲染，保证混合时河床已经绘制完毕
       mesh.renderOrder = 1;
@@ -345,6 +372,12 @@ export class WaterSurface {
 
       this.meshes.push(mesh);
       this.object3d.add(mesh);
+    }
+
+    // 反射的镜面高度取全河平均水位；河道有纵向坡降，这是可接受的近似
+    if (reflection && levelCount > 0) {
+      reflection.setPlaneY(levelSum / levelCount);
+      reflection.setWaterObjects(this.meshes);
     }
 
     return this.object3d;
@@ -363,6 +396,11 @@ export class WaterSurface {
   /** 同步太阳方向（单位向量：由水面指向太阳） */
   setSunDirection(x, y, z) {
     this.uSunDirection.value.set(x, y, z).normalize();
+  }
+
+  /** 开关平面反射（只改 uniform，不重建材质） */
+  setReflectionEnabled(enabled) {
+    this.uReflectionEnabled.value = enabled ? 1 : 0;
   }
 
   /** 释放所有水面资源（换种子重新生成时必须调用，否则会泄漏 GPU 资源） */

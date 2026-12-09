@@ -12,6 +12,7 @@
       v-model:seed="seed"
       v-model:hour="hour"
       v-model:water-animated="waterAnimated"
+      v-model:reflection-enabled="waterReflectionEnabled"
       :hour-label="hourLabel"
       :generating="generating"
       :layers="layers"
@@ -63,7 +64,8 @@
   import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
   import { Raycaster, Vector2 } from 'three/webgpu';
   import { Scene3D } from './common/classes/Scene3D.js';
-  import { createCityDataSource, DEFAULT_CITY_OPTIONS } from './common/data/dataSource.js';
+  import { DEFAULT_CITY_OPTIONS } from './common/data/dataSource.js';
+  import { generateCity, disposeCityWorker } from './common/data/cityWorkerClient.js';
   import {
     LAND_USE_COLORS,
     LAND_USE_META,
@@ -71,6 +73,7 @@
   } from './common/generator/landUse.js';
   import { TerrainMesh } from './common/render/TerrainMesh.js';
   import { WaterSurface } from './common/render/WaterSurface.js';
+  import { WaterReflection } from './common/render/WaterReflection.js';
   import { RoadMeshBuilder } from './common/render/RoadMeshBuilder.js';
   import { BlockMeshBuilder } from './common/render/BlockMeshBuilder.js';
   import { BuildingMesh } from './common/render/BuildingMesh.js';
@@ -90,6 +93,7 @@
   // 一天中的时刻（小时）与水面动画开关
   const hour = ref(15);
   const waterAnimated = ref(true);
+  const waterReflectionEnabled = ref(true);
 
   // 图层可见性。用户开关与距离 LOD 共同决定最终 visible
   const layers = reactive([
@@ -180,6 +184,8 @@
   let scene3D = null;
   let terrainMesh = null;
   let waterSurface = null;
+  let waterReflection = null;
+  let removeReflectionHook = null;
   let roadMeshBuilder = null;
   let blockMeshBuilder = null;
   let buildingMesh = null;
@@ -237,6 +243,11 @@
   // 组件只负责发事件，副作用集中在这里：时段变了就同步光照，开关变了就启停动画
   watch(hour, () => applyTimeOfDay());
   watch(waterAnimated, () => syncWaterAnimation());
+  watch(waterReflectionEnabled, (enabled) => {
+    waterSurface?.setReflectionEnabled(enabled);
+    waterReflection?.setEnabled(enabled);
+    scene3D?.invalidate();
+  });
 
   /** 把时段同步给场景光照与水面高光方向 */
   function applyTimeOfDay() {
@@ -369,6 +380,7 @@
     }
     if (waterSurface) {
       scene3D.scene.remove(waterSurface.object3d);
+      waterReflection?.setWaterObjects([]);
       waterSurface.dispose();
       waterSurface = null;
     }
@@ -398,15 +410,15 @@
       disposeCity();
       picked.value = null;
 
-      const dataSource = createCityDataSource({ seed: seed.value });
-      const city = dataSource.generateTile({ tileId: 'tile-0' });
+      const city = await generateCity({ seed: seed.value, tileId: 'tile-0' });
       lotLandUse = new Map(city.lots.map((lot) => [lot.id, lot.landUse]));
 
       terrainMesh = new TerrainMesh();
       scene3D.scene.add(terrainMesh.build(city));
 
       waterSurface = new WaterSurface();
-      scene3D.scene.add(waterSurface.build(city));
+      scene3D.scene.add(waterSurface.build(city, { reflection: waterReflection }));
+      waterSurface.setReflectionEnabled(waterReflectionEnabled.value);
       // 水面建好之后再同步太阳方向，否则高光方向会停留在默认值
       applyTimeOfDay();
 
@@ -503,6 +515,15 @@
       backend.value = scene3D.backend;
       // 视角变化时按距离收放远景图层
       scene3D.controls.addEventListener('change', applyVisibility);
+
+      // 平面反射要在主渲染之前更新反射贴图，挂到场景壳的渲染前回调上
+      waterReflection = new WaterReflection({
+        renderer: scene3D.renderer,
+        scene: scene3D.scene,
+        camera: scene3D.camera,
+      });
+      waterReflection.setEnabled(waterReflectionEnabled.value);
+      removeReflectionHook = scene3D.addBeforeRender(() => waterReflection?.update());
     } catch (error) {
       console.error('[3D] 渲染器初始化失败:', error);
       errorMessage.value = '当前环境不支持 WebGPU 或 WebGL2，无法渲染三维场景';
@@ -514,8 +535,13 @@
   });
 
   onUnmounted(() => {
-    // 先停动画与内容，再释放场景壳
+    // 先停动画与内容，再释放反射、场景壳与 Worker
     stopWaterAnimation();
+    removeReflectionHook?.();
+    removeReflectionHook = null;
+    waterReflection?.dispose();
+    waterReflection = null;
+    disposeCityWorker();
     if (scene3D) {
       disposeCity();
       scene3D.dispose();

@@ -36,6 +36,15 @@
       <span>水面流动</span>
     </label>
 
+    <label class="toggle">
+      <input
+        :checked="reflectionEnabled"
+        type="checkbox"
+        @change="emit('update:reflectionEnabled', $event.target.checked)"
+      />
+      <span>水面反射</span>
+    </label>
+
     <div class="actions">
       <button type="button" :disabled="generating" @click="emit('regenerate')">
         重新生成
@@ -83,6 +92,7 @@
     hour: { type: Number, required: true },
     hourLabel: { type: String, required: true },
     waterAnimated: { type: Boolean, default: true },
+    reflectionEnabled: { type: Boolean, default: true },
     generating: { type: Boolean, default: false },
     // [{ key, label, visible }]
     layers: { type: Array, default: () => [] },
@@ -94,6 +104,7 @@
     'update:seed',
     'update:hour',
     'update:waterAnimated',
+    'update:reflectionEnabled',
     'regenerate',
     'random-seed',
     'toggle-layer',

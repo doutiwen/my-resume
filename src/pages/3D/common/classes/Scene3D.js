@@ -86,6 +86,8 @@ export class Scene3D {
     this.continuous = false;
     // 机位过渡状态（moveCamera 写入，tick 推进）
     this.cameraMove = null;
+    // 渲染前回调（水面反射要在主渲染之前更新反射贴图）
+    this.beforeRenderCallbacks = new Set();
 
     this.resizeObserver = null;
     // 帧循环是否在跑。setAnimationLoop(null) 之后置 false
@@ -376,6 +378,16 @@ export class Scene3D {
   }
 
   /**
+   * 注册渲染前回调（每次真正要渲染前调用）
+   * 水面反射靠它在主渲染之前把场景渲进反射贴图。
+   * @returns {Function} 取消注册
+   */
+  addBeforeRender(callback) {
+    this.beforeRenderCallbacks.add(callback);
+    return () => this.beforeRenderCallbacks.delete(callback);
+  }
+
+  /**
    * 持续渲染开关（水面波纹动画用）
    * 开启后帧循环不会在静止时自动停掉；关闭时补一帧再停，
    * 保证切换开关的瞬间画面状态是最终状态。
@@ -435,6 +447,7 @@ export class Scene3D {
     }
 
     if (this.needsRender || cameraChanged) {
+      for (const callback of this.beforeRenderCallbacks) callback();
       this.renderer.render(this.scene, this.camera);
       this.needsRender = false;
     }
@@ -531,6 +544,7 @@ export class Scene3D {
   dispose() {
     // 先停帧循环，避免释放过程中还在渲染
     this.stopLoop();
+    this.beforeRenderCallbacks.clear();
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
