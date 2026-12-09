@@ -26,6 +26,7 @@ import { buildBuildings, boostLandmarks } from '../generator/buildings.js';
 import { buildRooftops } from '../generator/rooftops.js';
 import { assignLandUse, LAND_USE_REAL_WORLD_NOTE } from '../generator/landUse.js';
 import { buildVegetation, VEGETATION_REAL_WORLD_NOTE } from '../generator/vegetation.js';
+import { buildBridges, BRIDGE_REAL_WORLD_NOTE } from '../generator/bridges.js';
 
 export const DEFAULT_CITY_OPTIONS = {
   seed: 20261208,
@@ -191,6 +192,16 @@ export function createCityDataSource(options = {}) {
       params: config.vegetationParams,
     });
 
+    // ⑯ 桥梁结构与驳岸：桥墩 / 桥台 / 栏杆 / 护岸。
+    // 依赖升维后的道路折线、开挖后的地形与水位曲线
+    const bridges = buildBridges({
+      roads,
+      terrain,
+      rivers: carvedRivers,
+      riverField,
+      params: config.bridgeParams,
+    });
+
     const elapsedMs = performance.now() - startTime;
     const resolution = terrain.resolution;
     const maxHeight = buildings.reduce((max, b) => (b.height > max ? b.height : max), 0);
@@ -214,6 +225,7 @@ export function createCityDataSource(options = {}) {
       buildings,
       rooftopProps,
       vegetation,
+      bridges,
       stats: {
         elapsedMs,
         vertexCount: terrain.heights.length,
@@ -241,6 +253,10 @@ export function createCityDataSource(options = {}) {
         streetTreeCount: vegetation.stats.streetTreeCount,
         parkTreeCount: vegetation.stats.parkTreeCount,
         streetLightCount: vegetation.stats.streetLightCount,
+        pierCount: bridges.stats.pierCount,
+        railingPostCount: bridges.stats.railingPostCount,
+        abutmentCount: bridges.stats.abutmentCount,
+        revetmentSegmentCount: bridges.stats.revetmentSegmentCount,
       },
       // 记录本次生成用的是哪套实现，供 UI 的「真实项目做法」说明区展示
       providers: {
@@ -254,6 +270,7 @@ export function createCityDataSource(options = {}) {
           waterLevel: waterLevelProvider.realWorldNote,
           landUse: LAND_USE_REAL_WORLD_NOTE,
           vegetation: VEGETATION_REAL_WORLD_NOTE,
+          bridge: BRIDGE_REAL_WORLD_NOTE,
           modifiers: terrainModifiers.map((m) => m.realWorldNote),
         },
       },

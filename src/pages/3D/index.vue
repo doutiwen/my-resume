@@ -3,9 +3,9 @@
   <div class="city-page">
     <div ref="canvasHost" class="canvas-host"></div>
 
-    <!-- 批次 11 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
+    <!-- 批次 12 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
     <div class="hud">
-      <div class="hud-title">程序化城市 · 批次 11</div>
+      <div class="hud-title">程序化城市 · 批次 12</div>
 
       <label class="hud-row">
         <span>种子</span>
@@ -36,6 +36,8 @@
         <div><span>行道树</span><b>{{ formatNumber(stats.streetTreeCount) }}</b></div>
         <div><span>公园树</span><b>{{ formatNumber(stats.parkTreeCount) }}</b></div>
         <div><span>路灯</span><b>{{ formatNumber(stats.streetLightCount) }}</b></div>
+        <div><span>桥墩</span><b>{{ formatNumber(stats.pierCount) }}</b></div>
+        <div><span>栏杆柱</span><b>{{ formatNumber(stats.railingPostCount) }}</b></div>
         <div><span>最高楼</span><b>{{ stats.buildingMaxHeight.toFixed(0) }} m</b></div>
         <div><span>三角形</span><b>{{ formatNumber(stats.triangles) }}</b></div>
         <div><span>DrawCall</span><b>{{ stats.drawCalls }}</b></div>
@@ -57,6 +59,7 @@
         <p><i>水位</i>{{ notes.waterLevel }}</p>
         <p><i>用地</i>{{ notes.landUse }}</p>
         <p><i>植被</i>{{ notes.vegetation }}</p>
+        <p><i>桥梁</i>{{ notes.bridge }}</p>
       </details>
     </div>
 
@@ -85,6 +88,7 @@
   import { RooftopMesh } from './common/render/RooftopMesh.js';
   import { TreeMesh } from './common/render/TreeMesh.js';
   import { StreetLightMesh } from './common/render/StreetLightMesh.js';
+  import { BridgeMesh } from './common/render/BridgeMesh.js';
 
   const canvasHost = ref(null);
   const seed = ref(DEFAULT_CITY_OPTIONS.seed);
@@ -117,6 +121,8 @@
     streetTreeCount: 0,
     parkTreeCount: 0,
     streetLightCount: 0,
+    pierCount: 0,
+    railingPostCount: 0,
     landUseCounts: {},
     landUseRatios: {},
   });
@@ -126,6 +132,7 @@
     waterLevel: '',
     landUse: '',
     vegetation: '',
+    bridge: '',
   });
 
   /** 用地构成图例：色值与地块面色同源，比例按面积口径 */
@@ -147,11 +154,17 @@
   let rooftopMesh = null;
   let treeMesh = null;
   let streetLightMesh = null;
+  let bridgeMesh = null;
 
   const formatNumber = (value) => (value ?? 0).toLocaleString('en-US');
 
   /** 清空上一份地形、水面、路网、街区与建筑，避免切种子后残留 */
   function disposeCity() {
+    if (bridgeMesh) {
+      scene3D.scene.remove(bridgeMesh.object3d);
+      bridgeMesh.dispose();
+      bridgeMesh = null;
+    }
     if (streetLightMesh) {
       scene3D.scene.remove(streetLightMesh.object3d);
       streetLightMesh.dispose();
@@ -224,6 +237,10 @@
       roadMeshBuilder = new RoadMeshBuilder();
       scene3D.scene.add(roadMeshBuilder.build(city));
 
+      // 桥梁结构紧跟道路：桥墩、栏杆、驳岸都复用道路中心线与桥面高程
+      bridgeMesh = new BridgeMesh();
+      scene3D.scene.add(bridgeMesh.build(city));
+
       blockMeshBuilder = new BlockMeshBuilder();
       scene3D.scene.add(blockMeshBuilder.build(city));
 
@@ -266,6 +283,8 @@
         streetTreeCount: city.stats.streetTreeCount,
         parkTreeCount: city.stats.parkTreeCount,
         streetLightCount: city.stats.streetLightCount,
+        pierCount: city.stats.pierCount,
+        railingPostCount: city.stats.railingPostCount,
         landUseCounts: city.stats.landUseCounts,
         landUseRatios: city.stats.landUseRatios,
       };
