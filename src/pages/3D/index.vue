@@ -3,9 +3,9 @@
   <div class="city-page">
     <div ref="canvasHost" class="canvas-host"></div>
 
-    <!-- 批次 10 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
+    <!-- 批次 11 调试面板：正式版会由 ControlPanel / StatsHud 取代 -->
     <div class="hud">
-      <div class="hud-title">程序化城市 · 批次 10</div>
+      <div class="hud-title">程序化城市 · 批次 11</div>
 
       <label class="hud-row">
         <span>种子</span>
@@ -33,6 +33,9 @@
         <div><span>建筑批次</span><b>{{ stats.buildingBatchCount }}</b></div>
         <div><span>地标</span><b>{{ stats.landmarkCount }}</b></div>
         <div><span>屋顶设备</span><b>{{ formatNumber(stats.rooftopPropCount) }}</b></div>
+        <div><span>行道树</span><b>{{ formatNumber(stats.streetTreeCount) }}</b></div>
+        <div><span>公园树</span><b>{{ formatNumber(stats.parkTreeCount) }}</b></div>
+        <div><span>路灯</span><b>{{ formatNumber(stats.streetLightCount) }}</b></div>
         <div><span>最高楼</span><b>{{ stats.buildingMaxHeight.toFixed(0) }} m</b></div>
         <div><span>三角形</span><b>{{ formatNumber(stats.triangles) }}</b></div>
         <div><span>DrawCall</span><b>{{ stats.drawCalls }}</b></div>
@@ -53,6 +56,7 @@
         <p><i>水系</i>{{ notes.waterway }}</p>
         <p><i>水位</i>{{ notes.waterLevel }}</p>
         <p><i>用地</i>{{ notes.landUse }}</p>
+        <p><i>植被</i>{{ notes.vegetation }}</p>
       </details>
     </div>
 
@@ -79,6 +83,8 @@
   import { BlockMeshBuilder } from './common/render/BlockMeshBuilder.js';
   import { BuildingMesh } from './common/render/BuildingMesh.js';
   import { RooftopMesh } from './common/render/RooftopMesh.js';
+  import { TreeMesh } from './common/render/TreeMesh.js';
+  import { StreetLightMesh } from './common/render/StreetLightMesh.js';
 
   const canvasHost = ref(null);
   const seed = ref(DEFAULT_CITY_OPTIONS.seed);
@@ -108,10 +114,19 @@
     buildingMaxHeight: 0,
     landmarkCount: 0,
     rooftopPropCount: 0,
+    streetTreeCount: 0,
+    parkTreeCount: 0,
+    streetLightCount: 0,
     landUseCounts: {},
     landUseRatios: {},
   });
-  const notes = ref({ terrain: '', waterway: '', waterLevel: '', landUse: '' });
+  const notes = ref({
+    terrain: '',
+    waterway: '',
+    waterLevel: '',
+    landUse: '',
+    vegetation: '',
+  });
 
   /** 用地构成图例：色值与地块面色同源，比例按面积口径 */
   const landUseRows = computed(() =>
@@ -130,11 +145,23 @@
   let blockMeshBuilder = null;
   let buildingMesh = null;
   let rooftopMesh = null;
+  let treeMesh = null;
+  let streetLightMesh = null;
 
   const formatNumber = (value) => (value ?? 0).toLocaleString('en-US');
 
   /** 清空上一份地形、水面、路网、街区与建筑，避免切种子后残留 */
   function disposeCity() {
+    if (streetLightMesh) {
+      scene3D.scene.remove(streetLightMesh.object3d);
+      streetLightMesh.dispose();
+      streetLightMesh = null;
+    }
+    if (treeMesh) {
+      scene3D.scene.remove(treeMesh.object3d);
+      treeMesh.dispose();
+      treeMesh = null;
+    }
     if (rooftopMesh) {
       scene3D.scene.remove(rooftopMesh.object3d);
       rooftopMesh.dispose();
@@ -208,6 +235,13 @@
       rooftopMesh = new RooftopMesh();
       scene3D.scene.add(rooftopMesh.build(city));
 
+      // 植被与街具最后挂：数据已在生成层算好，只依赖道路与绿地地块
+      treeMesh = new TreeMesh();
+      scene3D.scene.add(treeMesh.build(city));
+
+      streetLightMesh = new StreetLightMesh();
+      scene3D.scene.add(streetLightMesh.build(city));
+
       // 雾与阴影范围随世界尺度调整
       scene3D.applyWorldScale(city.halfSize);
 
@@ -229,6 +263,9 @@
         buildingMaxHeight: city.stats.buildingMaxHeight,
         landmarkCount: city.stats.landmarkCount,
         rooftopPropCount: city.stats.rooftopPropCount,
+        streetTreeCount: city.stats.streetTreeCount,
+        parkTreeCount: city.stats.parkTreeCount,
+        streetLightCount: city.stats.streetLightCount,
         landUseCounts: city.stats.landUseCounts,
         landUseRatios: city.stats.landUseRatios,
       };

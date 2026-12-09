@@ -25,6 +25,7 @@ import { buildLots } from '../generator/lots.js';
 import { buildBuildings, boostLandmarks } from '../generator/buildings.js';
 import { buildRooftops } from '../generator/rooftops.js';
 import { assignLandUse, LAND_USE_REAL_WORLD_NOTE } from '../generator/landUse.js';
+import { buildVegetation, VEGETATION_REAL_WORLD_NOTE } from '../generator/vegetation.js';
 
 export const DEFAULT_CITY_OPTIONS = {
   seed: 20261208,
@@ -179,6 +180,17 @@ export function createCityDataSource(options = {}) {
       params: config.rooftopParams,
     });
 
+    // ⑮ 植被与街具：行道树 / 公园树 / 路灯。
+    // 只产出实例记录，不建几何；放在最后是因为它同时依赖道路（株距）
+    // 与地块用地性质（绿地才撒公园树），与建筑生成没有先后约束
+    const vegetation = buildVegetation({
+      roads,
+      lots,
+      buildings,
+      seed: deriveSeed(tileSeed, 'vegetation'),
+      params: config.vegetationParams,
+    });
+
     const elapsedMs = performance.now() - startTime;
     const resolution = terrain.resolution;
     const maxHeight = buildings.reduce((max, b) => (b.height > max ? b.height : max), 0);
@@ -201,6 +213,7 @@ export function createCityDataSource(options = {}) {
       lots,
       buildings,
       rooftopProps,
+      vegetation,
       stats: {
         elapsedMs,
         vertexCount: terrain.heights.length,
@@ -224,6 +237,10 @@ export function createCityDataSource(options = {}) {
         landUseCounts: landUseStats.counts,
         landUseAreas: landUseStats.areas,
         landUseRatios: landUseStats.ratios,
+        treeCount: vegetation.stats.treeCount,
+        streetTreeCount: vegetation.stats.streetTreeCount,
+        parkTreeCount: vegetation.stats.parkTreeCount,
+        streetLightCount: vegetation.stats.streetLightCount,
       },
       // 记录本次生成用的是哪套实现，供 UI 的「真实项目做法」说明区展示
       providers: {
@@ -236,6 +253,7 @@ export function createCityDataSource(options = {}) {
           waterway: waterwayProvider.realWorldNote,
           waterLevel: waterLevelProvider.realWorldNote,
           landUse: LAND_USE_REAL_WORLD_NOTE,
+          vegetation: VEGETATION_REAL_WORLD_NOTE,
           modifiers: terrainModifiers.map((m) => m.realWorldNote),
         },
       },
