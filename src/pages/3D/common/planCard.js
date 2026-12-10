@@ -137,7 +137,7 @@ function drawHeader(ctx, { network, seed, generatedAt }) {
   ctx.font = `11px ${FONT_CN}`;
   ctx.fillStyle = COLORS.dim;
   ctx.fillText(
-    `${network.options.stationCount} 站 · ${network.options.demandCount} 需求 · AGL ${network.options.layerAGL}m`,
+    `${network.stations.length} 站 · ${network.demand.length} 需求 · AGL ${network.options.layerAGL}m`,
     width - pad,
     98
   );

@@ -79,6 +79,10 @@
       :scenario-a="scenarioA"
       :scenario-b="scenarioB"
       :share-url="shareUrl"
+      :incident="activeIncident"
+      :impact="incidentImpact"
+      :remedies="incidentRemedies"
+      :remedy-evaluating="remedyEvaluating"
       @enter="enterAirspaceMode"
       @exit="exitAirspaceMode"
       @update-option="setAirspaceOption"
@@ -90,6 +94,10 @@
       @clear-scenario="clearScenario"
       @compare="compareOpen = true"
       @export-card="openPlanCard"
+      @inject-incident="injectIncident"
+      @clear-incident="clearIncident"
+      @evaluate-remedies="evaluateRemedies"
+      @apply-remedy="applyRemedy"
     />
 
     <ScenarioCompare
@@ -150,6 +158,13 @@
   import { BridgeMesh } from './common/render/BridgeMesh.js';
   import { AirspaceOverlay } from './common/render/AirspaceOverlay.js';
   import { DroneFleet } from './common/render/DroneFleet.js';
+  import {
+    createTemporaryNoFlyZone,
+    createStationFailureIncident,
+    toIncidentOptions,
+    diffNetworks,
+  } from './common/lowAltitude/incidents.js';
+  import { suggestRemedies } from './common/lowAltitude/remedies.js';
   import ControlPanel from './components/ControlPanel.vue';
   import StatsHud from './components/StatsHud.vue';
   import AirspaceConsole from './components/AirspaceConsole.vue';
@@ -194,6 +209,13 @@
   const scenarioB = shallowRef(null);
   const compareOpen = ref(false);
   const planCardOpen = ref(false);
+
+  // 事件演练：前后网络都留引用，diff 依赖事件前那份；换城时必须清空
+  const activeIncident = ref(null);
+  const incidentImpact = ref(null);
+  const incidentRemedies = ref(null);
+  const remedyEvaluating = ref(false);
+  let incidentBeforeNetwork = null;
 
   // 低空拾取：悬停提示 + 选中详情
   const airspaceHover = ref('');
@@ -570,6 +592,7 @@
         stationCount: airspaceOptions.stationCount,
         layerAGL: airspaceOptions.layerAGL,
         demandCount: airspaceOptions.demandCount,
+        incidents: toIncidentOptions(activeIncident.value),
       });
       airspaceNetwork.value = network;
 
@@ -583,6 +606,12 @@
 
       applyAirspaceLayers();
       if (airspaceMode.value && airspaceSimulating.value) startDroneSimulation();
+
+      // 事件期间任何一次重规划都刷新影响，避免 UI 停在旧 diff 上
+      if (activeIncident.value && incidentBeforeNetwork) {
+        incidentImpact.value = diffNetworks(incidentBeforeNetwork, network);
+      }
+
       scene3D.invalidate();
     } catch (error) {
       console.error('[3D] 低空网络规划失败:', error);
@@ -627,6 +656,8 @@
   function setAirspaceOption(key, value) {
     if (!(key in airspaceOptions) || airspaceOptions[key] === value) return;
     airspaceOptions[key] = value;
+    // 事件期间改参会改变整改基线，旧建议作废，由用户决定是否重新评估
+    incidentRemedies.value = null;
     rebuildAirspaceNetwork();
   }
 
@@ -676,6 +707,105 @@
 
   function openPlanCard() {
     if (airspaceNetwork.value) planCardOpen.value = true;
+  }
+
+  /**
+   * 注入事件
+   * 事件只改输入约束，重规划仍走同一条管线。
+   * 不预先占用方案槽：用户手动存的 A/B 不该被演练悄悄覆盖。
+   */
+  async function injectIncident(type) {
+    if (!cityData || !airspaceNetwork.value || airspacePlanning.value) return;
+    if (activeIncident.value) return;
+
+    const before = airspaceNetwork.value;
+    const incident =
+      type === 'noFly'
+        ? createTemporaryNoFlyZone(before, cityData)
+        : createStationFailureIncident(before);
+    if (!incident) return;
+
+    incidentBeforeNetwork = before;
+    activeIncident.value = incident;
+    incidentImpact.value = null;
+    incidentRemedies.value = null;
+
+    await rebuildAirspaceNetwork();
+    await evaluateRemedies();
+  }
+
+  /** 结束演练：回到常态网络，A/B 保留，方便回看 */
+  async function clearIncident() {
+    if (!activeIncident.value) return;
+
+    resetIncidentState();
+    await rebuildAirspaceNetwork();
+  }
+
+  /** 评估整改：候选只有相邻高度层与 +1 站，每次评估最多建三张网 */
+  async function evaluateRemedies() {
+    if (!cityData || !activeIncident.value || !airspaceNetwork.value || remedyEvaluating.value) {
+      return;
+    }
+
+    remedyEvaluating.value = true;
+    incidentRemedies.value = null;
+    await nextTick();
+
+    try {
+      incidentRemedies.value = suggestRemedies(
+        cityData,
+        airspaceOptions,
+        activeIncident.value,
+        airspaceNetwork.value
+      );
+    } catch (error) {
+      console.error('[3D] 整改建议评估失败:', error);
+      incidentRemedies.value = [];
+    } finally {
+      remedyEvaluating.value = false;
+    }
+  }
+
+  /**
+   * 应用整改
+   * 整改前后网络只在两个槽都空时自动落盘：A = 事件后、B = 整改后，
+   * 对比直接回答"整改有没有用"；任一槽被占用就不碰用户方案。
+   */
+  async function applyRemedy(remedy) {
+    if (!remedy || !activeIncident.value) return;
+
+    const beforeNetwork = airspaceNetwork.value;
+
+    // 缩小空域半径是"协调措施"，事件本身也要跟着改，重算与后续 diff 才一致
+    if (remedy.incidentRadius && activeIncident.value.type === 'noFly') {
+      activeIncident.value = { ...activeIncident.value, radius: remedy.incidentRadius };
+    }
+
+    Object.assign(airspaceOptions, remedy.options);
+    incidentRemedies.value = null;
+    await rebuildAirspaceNetwork();
+
+    const afterNetwork = airspaceNetwork.value;
+    if (beforeNetwork && afterNetwork && !scenarioA.value && !scenarioB.value) {
+      scenarioA.value = createScenarioSnapshot(beforeNetwork, {
+        label: '事件后',
+        seed: seed.value,
+      });
+      scenarioB.value = createScenarioSnapshot(afterNetwork, {
+        label: '整改后',
+        seed: seed.value,
+      });
+      compareOpen.value = true;
+    }
+  }
+
+  /** 事件坐标与失败站点都属于上一张网络，换城或结束时必须清空 */
+  function resetIncidentState() {
+    activeIncident.value = null;
+    incidentBeforeNetwork = null;
+    incidentImpact.value = null;
+    incidentRemedies.value = null;
   }
 
   /**
@@ -1008,6 +1138,7 @@
     stopBuildingIntro();
     // 城市数据要换了，旧的低空网络与机队必须先释放
     disposeAirspace();
+    resetIncidentState();
     generating.value = true;
     // 让出一帧，让「生成中」提示先画出来
     await nextTick();

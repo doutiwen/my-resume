@@ -79,7 +79,10 @@ export function createScenarioSnapshot(network, meta = {}) {
 /** 方案槽上的一行摘要：90m · 3 站 · 24 需求 */
 export function describeScenario(snapshot) {
   if (!snapshot) return '';
-  const { layerAGL, stationCount, demandCount } = snapshot.options;
+  const { layerAGL } = snapshot.options;
+  // 站数 / 需求数取网络实际值：事件会减少在服务站，槽上的数字必须和对比表一致
+  const stationCount = snapshot.metrics?.stationCount ?? snapshot.options.stationCount;
+  const demandCount = snapshot.metrics?.demandCount ?? snapshot.options.demandCount;
   return `${layerAGL}m · ${stationCount} 站 · ${demandCount} 需求`;
 }
 
@@ -157,19 +160,19 @@ export function compareScenarios(a, b) {
     });
   }
 
-  if (a.options.demandCount !== b.options.demandCount) {
+  if (a.metrics.demandCount !== b.metrics.demandCount) {
     warnings.push({
       level: 'error',
       title: '需求点数量不同',
-      message: `A 为 ${a.options.demandCount} 个需求点，B 为 ${b.options.demandCount} 个：覆盖率分母与审批通过率口径不一致。`,
+      message: `A 为 ${a.metrics.demandCount} 个需求点，B 为 ${b.metrics.demandCount} 个：覆盖率分母与审批通过率口径不一致。`,
     });
   }
 
-  if (a.options.stationCount !== b.options.stationCount) {
+  if (a.metrics.stationCount !== b.metrics.stationCount) {
     warnings.push({
       level: 'info',
       title: '起降点数量不同',
-      message: `A 为 ${a.options.stationCount} 站，B 为 ${b.options.stationCount} 站：这是本次对比的自变量。`,
+      message: `A 为 ${a.metrics.stationCount} 站，B 为 ${b.metrics.stationCount} 站：这是本次对比的自变量。`,
     });
   }
 

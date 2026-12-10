@@ -36,6 +36,8 @@ export const DEFAULT_LOW_ALTITUDE_OPTIONS = {
   verticalSpeed: 3,
   handlingSeconds: 90,
   maxMinutes: 15,
+  // 事件演练：{ noFlyZones, failedStationIds }；null 表示常态网络
+  incidents: null,
 };
 
 /**
@@ -110,18 +112,25 @@ export function createLowAltitudeNetwork(city, options = {}) {
   const config = { ...DEFAULT_LOW_ALTITUDE_OPTIONS, ...options };
   const startedAt = performance.now();
 
-  const noFlyZones = createNoFlyZones(city);
+  // 永久净空区只用于建网前过滤需求；事件区不参与过滤。
+  // 否则临时禁飞区会把需求点直接抹掉，覆盖率分母变小，事件影响被低估。
+  const baseNoFlyZones = createNoFlyZones(city);
+  const incidentZones = config.incidents?.noFlyZones || [];
 
   const rawDemand = createDemandPoints(city, { maxPoints: config.demandCount });
-  const demand = filterDemand(rawDemand, noFlyZones);
+  const demand = filterDemand(rawDemand, baseNoFlyZones);
 
+  const noFlyZones = [...baseNoFlyZones, ...incidentZones];
+
+  // 失效起降点在建网时就剔除：后续航路分配、冲突与指标都不该再看到它
+  const failedStationIds = new Set(config.incidents?.failedStationIds || []);
   const stations = selectStations(city, demand, {
     count: config.stationCount,
     layerAGL: config.layerAGL,
     clearance: config.clearance,
     serviceRadius: config.serviceRadius,
     noFlyZones,
-  });
+  }).filter((station) => !failedStationIds.has(station.id));
 
   const grid = createAirspaceGrid(city, {
     layerAGL: config.layerAGL,

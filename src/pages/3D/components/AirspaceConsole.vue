@@ -24,6 +24,62 @@
     </div>
     <div v-else class="metrics placeholder">正在生成低空网络…</div>
 
+    <!-- 事件演练：事件只改输入约束，重规划仍走同一条管线 -->
+    <div class="incidents">
+      <span class="section-label">事件演练</span>
+      <template v-if="!incident">
+        <button type="button" class="incident-btn" @click="emit('inject-incident', 'noFly')">
+          临时禁飞区
+        </button>
+        <button type="button" class="incident-btn" @click="emit('inject-incident', 'stationFailure')">
+          起降点失效
+        </button>
+        <span class="hint">注入后自动重规划</span>
+      </template>
+      <template v-else>
+        <span class="incident-active">{{ incidentText }}</span>
+        <button type="button" class="incident-btn" @click="emit('clear-incident')">结束演练</button>
+      </template>
+    </div>
+
+    <div v-if="incident && impact" class="impact">
+      <div class="impact-head">
+        <b>事件影响</b>
+        <span>{{ impact.summary }}</span>
+        <span v-for="(text, index) in impactMetrics" :key="index" class="metric-delta">
+          {{ text }}
+        </span>
+      </div>
+
+      <div class="remedies">
+        <div class="remedies-head">
+          <b>整改建议</b>
+          <span v-if="remedyEvaluating">评估中…</span>
+          <span v-else-if="remedies === null">参数已调整，建议需重新评估</span>
+          <button
+            v-if="remedies === null && !remedyEvaluating"
+            type="button"
+            class="remedy-eval"
+            @click="emit('evaluate-remedies')"
+          >
+            重新评估
+          </button>
+        </div>
+
+        <div v-for="(remedy, index) in remedies || []" :key="index" class="remedy">
+          <span class="remedy-label">{{ remedy.label }}</span>
+          <span class="remedy-gain">{{ remedyGain(remedy) }}</span>
+          <button type="button" class="remedy-apply" @click="emit('apply-remedy', remedy)">
+            应用整改
+          </button>
+        </div>
+
+        <p v-if="remedies && remedies.length === 0" class="remedy-empty">
+          {{ emptyRemedyText }}
+        </p>
+      </div>
+    </div>
+
     <div class="legend">
       <span><i class="approved"></i>审批通过</span>
       <span><i class="warning"></i>告警</span>
@@ -206,6 +262,10 @@
     scenarioA: { type: Object, default: null },
     scenarioB: { type: Object, default: null },
     shareUrl: { type: String, default: '' },
+    incident: { type: Object, default: null },
+    impact: { type: Object, default: null },
+    remedies: { type: Array, default: null },
+    remedyEvaluating: { type: Boolean, default: false },
   });
 
   const emit = defineEmits([
@@ -220,6 +280,10 @@
     'clear-scenario',
     'compare',
     'export-card',
+    'inject-incident',
+    'clear-incident',
+    'evaluate-remedies',
+    'apply-remedy',
   ]);
 
   const LAYER_LABELS = {
@@ -278,6 +342,60 @@
   }
 
   onBeforeUnmount(() => clearTimeout(copyTimer));
+
+  const incidentText = computed(() => {
+    const incident = props.incident;
+    if (!incident) return '';
+    if (incident.type === 'noFly') return `临时禁飞区 · 半径 ${incident.radius}m`;
+    return `起降点失效 · ${incident.stationName}（${incident.routeCount} 条航路）`;
+  });
+
+  const signedCount = (value) => `${value > 0 ? '+' : ''}${Math.round(value)}`;
+  const signedPercentPoints = (value) => `${value > 0 ? '+' : ''}${Math.round(value * 100)} pt`;
+  const signedMinutes = (value) => `${value > 0 ? '+' : ''}${value.toFixed(1)} min`;
+
+  const impactMetrics = computed(() => {
+    const delta = props.impact?.metricDeltas;
+    if (!delta) return [];
+
+    const parts = [];
+    if (Math.abs(delta.coverage) >= 0.005) {
+      parts.push(`覆盖率 ${signedPercentPoints(delta.coverage)}`);
+    }
+    if (Math.abs(delta.avgMinutes) >= 0.05) {
+      parts.push(`平均 ${signedMinutes(delta.avgMinutes)}`);
+    }
+    if (Math.abs(delta.p90Minutes) >= 0.05) {
+      parts.push(`P90 ${signedMinutes(delta.p90Minutes)}`);
+    }
+    if (delta.conflictCount) parts.push(`冲突 ${signedCount(delta.conflictCount)}`);
+    return parts;
+  });
+
+  function remedyGain(remedy) {
+    const parts = [];
+    if (remedy.delta.rejectedCount) {
+      parts.push(`驳回 ${signedCount(remedy.delta.rejectedCount)}`);
+    }
+    if (Math.abs(remedy.delta.coverage) >= 0.005) {
+      parts.push(`覆盖率 ${signedPercentPoints(remedy.delta.coverage)}`);
+    }
+    if (Math.abs(remedy.delta.avgMinutes) >= 0.05) {
+      parts.push(`平均 ${signedMinutes(remedy.delta.avgMinutes)}`);
+    }
+    if (Math.abs(remedy.delta.p90Minutes) >= 0.05) {
+      parts.push(`P90 ${signedMinutes(remedy.delta.p90Minutes)}`);
+    }
+    return parts.join(' · ') || '指标持平';
+  }
+
+  /** 没有建议时说清楚是"无需整改"还是"参数无解" */
+  const emptyRemedyText = computed(() => {
+    const rejected = props.impact?.metricDeltas?.rejectedCount || 0;
+    return rejected > 0
+      ? '参数级措施无法消除驳回，建议人工调整航线或恢复空域。'
+      : '事件已被自动绕行消化，无需参数整改。';
+  });
 
   const percent = (value) => `${Math.round((value || 0) * 100)}%`;
   const minutes = (value) => `${(value || 0).toFixed(1)} min`;
@@ -447,6 +565,139 @@
       background: rgba(255, 255, 255, 0.045);
       color: #7f95a5;
     }
+  }
+
+  .incidents {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 9px;
+
+    .section-label {
+      color: #7f95a5;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .hint {
+      color: #5f7484;
+      font-size: 10px;
+    }
+
+    .incident-active {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 200, 87, 0.12);
+      color: #ffc857;
+      font-size: 10px;
+    }
+  }
+
+  .incident-btn {
+    padding: 3px 9px;
+    border: 1px solid rgba(255, 200, 87, 0.32);
+    border-radius: 999px;
+    background: transparent;
+    color: #d8c08a;
+    font-size: 10px;
+    cursor: pointer;
+
+    &:hover {
+      border-color: rgba(255, 200, 87, 0.6);
+      background: rgba(255, 200, 87, 0.08);
+      color: #ffd27a;
+    }
+  }
+
+  .impact {
+    margin-bottom: 9px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 200, 87, 0.2);
+    border-radius: 8px;
+    background: rgba(255, 200, 87, 0.05);
+  }
+
+  .impact-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 9px;
+    margin-bottom: 7px;
+    color: #9fb0bf;
+    font-size: 10px;
+
+    b {
+      color: #ffc857;
+      font-size: 11px;
+    }
+
+    .metric-delta {
+      color: #ffd27a;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  .remedies {
+    padding-top: 7px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .remedies-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 5px;
+    color: #6f8798;
+    font-size: 10px;
+
+    b {
+      color: #9fb0bf;
+      font-size: 10px;
+    }
+  }
+
+  .remedy-eval,
+  .remedy-apply {
+    padding: 2px 8px;
+    border: 1px solid rgba(73, 215, 255, 0.36);
+    border-radius: 999px;
+    background: rgba(73, 215, 255, 0.08);
+    color: #bdeeff;
+    font-size: 10px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(73, 215, 255, 0.18);
+    }
+  }
+
+  .remedy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 3px 0;
+    font-size: 10px;
+
+    .remedy-label {
+      color: #eaf6ff;
+    }
+
+    .remedy-gain {
+      color: #5ee2a0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .remedy-apply {
+      margin-left: auto;
+    }
+  }
+
+  .remedy-empty {
+    margin: 4px 0 0;
+    color: #7f95a5;
+    font-size: 10px;
   }
 
   .legend {

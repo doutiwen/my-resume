@@ -57,11 +57,14 @@ describe('方案快照与对比', () => {
     expect(snapshot.approval.status).toBe('approved');
   });
 
-  it('方案槽摘要只读参数，不掺指标', () => {
-    const snapshot = createScenarioSnapshot(makeNetwork({ options: { layerAGL: 60, stationCount: 2, demandCount: 16 } }), {
-      label: 'B',
-      seed: 1,
-    });
+  it('方案槽摘要取网络实际站数与需求数', () => {
+    const snapshot = createScenarioSnapshot(
+      makeNetwork({
+        options: { layerAGL: 60, stationCount: 2, demandCount: 16 },
+        metrics: { stationCount: 2, demandCount: 16 },
+      }),
+      { label: 'B', seed: 1 }
+    );
     expect(describeScenario(snapshot)).toBe('60m · 2 站 · 16 需求');
     expect(describeScenario(null)).toBe('');
   });
@@ -90,14 +93,14 @@ describe('方案快照与对比', () => {
   });
 
   it('跨种子与不同需求数给出错误级警告，但仍返回对比行', () => {
-    const a = createScenarioSnapshot(makeNetwork({ options: { demandCount: 16 } }), {
-      label: 'A',
-      seed: 1,
-    });
-    const b = createScenarioSnapshot(makeNetwork({ options: { demandCount: 32 } }), {
-      label: 'B',
-      seed: 2,
-    });
+    const a = createScenarioSnapshot(
+      makeNetwork({ options: { demandCount: 16 }, metrics: { demandCount: 16 } }),
+      { label: 'A', seed: 1 }
+    );
+    const b = createScenarioSnapshot(
+      makeNetwork({ options: { demandCount: 32 }, metrics: { demandCount: 32 } }),
+      { label: 'B', seed: 2 }
+    );
 
     const result = compareScenarios(a, b);
 
@@ -107,14 +110,20 @@ describe('方案快照与对比', () => {
   });
 
   it('起降点与高度不同只提示，不算不可比', () => {
-    const a = createScenarioSnapshot(makeNetwork({ options: { stationCount: 2, layerAGL: 60 } }), {
-      label: 'A',
-      seed: 7,
-    });
-    const b = createScenarioSnapshot(makeNetwork({ options: { stationCount: 3, layerAGL: 90 } }), {
-      label: 'B',
-      seed: 7,
-    });
+    const a = createScenarioSnapshot(
+      makeNetwork({
+        options: { stationCount: 2, layerAGL: 60 },
+        metrics: { stationCount: 2 },
+      }),
+      { label: 'A', seed: 7 }
+    );
+    const b = createScenarioSnapshot(
+      makeNetwork({
+        options: { stationCount: 3, layerAGL: 90 },
+        metrics: { stationCount: 3 },
+      }),
+      { label: 'B', seed: 7 }
+    );
 
     const result = compareScenarios(a, b);
 
