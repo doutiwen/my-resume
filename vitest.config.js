@@ -8,6 +8,7 @@ export default defineConfig({
       'src/pages/gisMap/common/**/__tests__/**/*.spec.js',
       'src/pages/lowCode/**/__tests__/**/*.spec.js',
       'src/pages/scaffold/**/__tests__/**/*.spec.js',
+      'src/pages/tankGame/common/**/__tests__/**/*.spec.js',
       'src/pages/3D/common/**/__tests__/**/*.spec.js',
     ],
   },

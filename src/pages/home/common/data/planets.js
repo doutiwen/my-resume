@@ -152,7 +152,8 @@ export const PLANETS = [
     themeColor: '#8fd6e0',
     textures: { surface: 'uranus' },
     description: '冰巨星，甲烷吸收红光而呈青蓝色；自转轴几乎躺倒在轨道面上。',
-    page: null,
+    // 坦克大战页：ECS + WebGPU 斜视角 3D 竞技场
+    page: { path: '/tankGame', title: '坦克大战', desc: 'ECS + WebGPU 斜视角 3D 竞技场' },
   },
   {
     id: 'neptune',

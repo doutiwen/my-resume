@@ -1,0 +1,62 @@
+// 坦克大战的集中配置：玩法数值、相机、竞技场、渲染颜色都从这里取
+export const CONFIG = {
+  arena: {
+    halfSize: 22,
+    wallHeight: 1.4,
+    wallThickness: 1,
+    // 静态掩体：AI 寻路、视线遮挡和碰撞都读同一份数据
+    obstacles: [
+      { x: -9, z: 6, width: 5, depth: 5, height: 1.6 },
+      { x: 9, z: 6, width: 5, depth: 5, height: 1.6 },
+      { x: 0, z: -7, width: 4, depth: 4, height: 1.6 },
+      { x: -13, z: -11, width: 4, depth: 4, height: 1.5 },
+      { x: 13, z: -11, width: 4, depth: 4, height: 1.5 },
+    ],
+  },
+  camera: {
+    azimuth: Math.PI / 4,
+    elevation: (52 * Math.PI) / 180,
+    distance: 46,
+    viewHeight: 34,
+    followLerp: 8,
+  },
+  tank: {
+    radius: 1.35,
+    playerSpeed: 10,
+    enemySpeed: 6.5,
+    accel: 10,
+    hullTurnSpeed: 5.5,
+    turretTurnSpeed: 7,
+    maxHp: 100,
+  },
+  weapon: {
+    playerInterval: 0.3,
+    enemyInterval: 1.15,
+    damage: 20,
+    bulletSpeed: 34,
+    bulletRadius: 0.14,
+    bulletTtl: 2.2,
+    playerSpread: 0.006,
+  },
+  ai: {
+    thinkInterval: 0.15,
+    repathInterval: 0.6,
+    fireAngle: 0.08,
+    navCellSize: 1.5,
+    navAgentRadius: 1.5,
+    stuckLimit: 0.7,
+  },
+  render: {
+    background: 0x0b0f14,
+    ground: 0x162128,
+    gridMajor: 0x2e4650,
+    gridMinor: 0x22343c,
+    wall: 0x2b3d46,
+    cover: 0x354b55,
+    track: 0x12191d,
+    player: 0x4f8cff,
+    enemy: 0xff6b5a,
+    bullet: 0xffd166,
+    exposure: 1.05,
+  },
+};
