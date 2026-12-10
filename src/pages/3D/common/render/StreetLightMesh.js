@@ -27,29 +27,44 @@ import {
   InstancedMesh,
   MeshStandardNodeMaterial,
   Object3D,
+  BufferAttribute,
   Color,
   CylinderGeometry,
   BoxGeometry,
 } from 'three/webgpu';
+import { attribute, uniform, vec3 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /** 建模用的标准杆高（米），实例按 height / 该值做 Y 缩放 */
 const MODEL_HEIGHT = 8;
 
+/**
+ * 给几何体打一个"是否灯头"的顶点标记
+ * 合并成一个刚体后无法再按材质拆组，但灯头需要在夜间发光。
+ * 在合并前写入 aLamp 属性，材质里按顶点取 0/1，就能在 1 个 drawcall 内
+ * 只让灯头部分自发光，不用把灯头拆成第二个 InstancedMesh。
+ */
+function tagLamp(geometry, value) {
+  const count = geometry.attributes.position.count;
+  const values = new Float32Array(count).fill(value);
+  geometry.setAttribute('aLamp', new BufferAttribute(values, 1));
+  return geometry;
+}
+
 /** 灯杆+灯臂+灯头+底座的合并几何体 */
 function unitStreetLight() {
-  const base = new CylinderGeometry(0.2, 0.26, 0.3, 8);
+  const base = tagLamp(new CylinderGeometry(0.2, 0.26, 0.3, 8), 0);
   base.translate(0, 0.15, 0);
 
-  const pole = new CylinderGeometry(0.09, 0.15, MODEL_HEIGHT, 8);
+  const pole = tagLamp(new CylinderGeometry(0.09, 0.15, MODEL_HEIGHT, 8), 0);
   pole.translate(0, MODEL_HEIGHT / 2, 0);
 
   // 灯臂从杆顶向 +X 伸出 1.7m
-  const arm = new BoxGeometry(1.7, 0.09, 0.11);
+  const arm = tagLamp(new BoxGeometry(1.7, 0.09, 0.11), 0);
   arm.translate(0.85, MODEL_HEIGHT * 0.965, 0);
 
   // 灯头挂在灯臂末端，略低于灯臂
-  const head = new BoxGeometry(0.62, 0.13, 0.26);
+  const head = tagLamp(new BoxGeometry(0.62, 0.13, 0.26), 1);
   head.translate(1.48, MODEL_HEIGHT * 0.95, 0);
 
   return mergeGeometries([base, pole, arm, head]);
@@ -60,7 +75,14 @@ export class StreetLightMesh {
     this.object3d = new Group();
     this.items = [];
     this.material = null;
+    // 夜间系数，由 Scene3D.setTimeOfDay 同步
+    this.uNight = uniform(0);
     this.count = 0;
+  }
+
+  /** 白天灯头不发光，夜间靠自发光 + Bloom 出光晕，不额外放真实点光源 */
+  setNightFactor(value) {
+    this.uNight.value = Math.min(1, Math.max(0, value));
   }
 
   /**
@@ -78,6 +100,12 @@ export class StreetLightMesh {
       roughness: 0.55,
       metalness: 0.45,
     });
+    // 只让 merge 前标记为灯头的顶点自发光，杆与臂保持深灰金属
+    const isLamp = attribute('aLamp', 'float');
+    this.material.emissiveNode = vec3(1.0, 0.78, 0.45)
+      .mul(isLamp)
+      .mul(this.uNight)
+      .mul(4.0);
 
     const mesh = new InstancedMesh(geometry, this.material, lights.length);
     mesh.name = 'street-light';

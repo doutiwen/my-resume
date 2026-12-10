@@ -108,6 +108,8 @@ export class WaterSurface {
     this.uSunDirection = uniform(new Vector3(-0.556, 0.679, 0.479).normalize());
     // 平面反射开关（0/1）。用 uniform 而不是重建材质，切换时不会触发着色器重编译
     this.uReflectionEnabled = uniform(1);
+    // 夜间系数（0/1）：压暗漫反射水色与太阳高光，但保留反射亮度
+    this.uNight = uniform(0);
     this.reflection = null;
   }
 
@@ -172,7 +174,9 @@ export class WaterSurface {
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndv = clamp(abs(dot(viewDir, normal)), float(0), float(1));
     const fresnel = pow(float(1).sub(ndv), float(5));
-    const colorAfterFresnel = mix(baseColor, uSky, fresnel.mul(0.38));
+    // 夜间漫反射水色整体压暗；反射在下一步才混入，所以窗光倒影不会被一起压掉
+    const nightDim = mix(float(1), float(0.32), this.uNight);
+    const colorAfterFresnel = mix(baseColor, uSky, fresnel.mul(0.38)).mul(nightDim);
     const alphaAfterFresnel = mix(alphaAfterShore, float(1), fresnel.mul(0.35));
 
     // ---- 4b. 平面反射 ----
@@ -195,7 +199,11 @@ export class WaterSurface {
     // 想让它更"油亮"就降到 32~48，想更"扎"就升到 128 以上。
     const halfDir = normalize(uSunDirection.add(viewDir));
     const specular = pow(clamp(dot(normal, halfDir), float(0), float(1)), float(96));
-    const finalColor = colorWithReflection.add(uSunColor.mul(specular).mul(1.4));
+    // 夜间主光源换成月光，高光要明显弱于白天，否则水面会亮得像探照灯
+    const nightSpecular = mix(float(1), float(0.28), this.uNight);
+    const finalColor = colorWithReflection.add(
+      uSunColor.mul(specular).mul(1.4).mul(nightSpecular)
+    );
     const finalAlpha = mix(alphaWithReflection, float(1), specular);
 
     // ---- 6. 岸边泡沫 ----
@@ -215,10 +223,11 @@ export class WaterSurface {
       .mul(smoothstep(float(0.3), float(0.85), foamPattern))
       .mul(foamFade);
     const foamColor = new Color('#e8f0ea');
+    const foamNight = mix(float(1), float(0.45), this.uNight);
     const colorWithFoam = mix(
       finalColor,
       vec3(foamColor.r, foamColor.g, foamColor.b),
-      foam.mul(0.65)
+      foam.mul(0.65).mul(foamNight)
     );
     const alphaWithFoam = max(finalAlpha, foam.mul(0.72));
 
@@ -401,6 +410,11 @@ export class WaterSurface {
   /** 开关平面反射（只改 uniform，不重建材质） */
   setReflectionEnabled(enabled) {
     this.uReflectionEnabled.value = enabled ? 1 : 0;
+  }
+
+  /** 同步昼夜系数：夜间压暗水色与高光，反射倒影保持原亮度 */
+  setNightFactor(value) {
+    this.uNight.value = Math.min(1, Math.max(0, value));
   }
 
   /** 释放所有水面资源（换种子重新生成时必须调用，否则会泄漏 GPU 资源） */

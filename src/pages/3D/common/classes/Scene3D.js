@@ -27,15 +27,40 @@ import {
   Fog,
   Color,
   Vector3,
+  SphereGeometry,
+  Mesh,
+  BackSide,
   CanvasTexture,
   EquirectangularReflectionMapping,
   SRGBColorSpace,
   PMREMGenerator,
   PCFShadowMap,
+  MeshBasicNodeMaterial,
   HemisphereLight,
   DirectionalLight,
   ACESFilmicToneMapping,
+  RenderPipeline,
 } from 'three/webgpu';
+import {
+  pass,
+  mrt,
+  output,
+  emissive,
+  normalView,
+  uniform,
+  positionLocal,
+  normalize,
+  vec3,
+  vec4,
+  float,
+  abs,
+  mix,
+  smoothstep,
+  screenUV,
+} from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { smaa } from 'three/addons/tsl/display/SMAANode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // 天空梯度：顶部深蓝 → 地平线浅灰白 → 地面冷灰
@@ -59,6 +84,38 @@ const SUN_HIGH_COLOR = '#fff2dc';
 // 黄昏雾色，与白昼雾色按太阳高度插值
 const FOG_DUSK_COLOR = '#d9b49c';
 
+// ---- 夜间 ----
+// 夜空顶部近黑、地平线保留一点城市辉光，地面方向压到近黑
+const SKY_NIGHT_TOP = '#04070f';
+const SKY_NIGHT_HORIZON = '#101c30';
+const SKY_NIGHT_GROUND = '#05070b';
+// 城市辉光：夜间地平线附近的一层暖色，模拟城市灯光被大气散射
+const CITY_GLOW_COLOR = '#5a3418';
+const FOG_NIGHT_COLOR = '#0a1220';
+// 月光：夜间平行光换成冷色、低强度，方向固定，不随太阳弧线走到地下
+const MOON_COLOR = '#b9cdf2';
+const HEMI_DAY_SKY = '#bcd7ea';
+const HEMI_DAY_GROUND = '#5a5345';
+const HEMI_NIGHT_SKY = '#243a5c';
+const HEMI_NIGHT_GROUND = '#101216';
+
+// 阴影相机跟随视点：范围随视距收放，近景纹素才够细。
+// 不跟随的话，2048 贴图铺满 2km，纹素约 1.2m，楼根阴影会糊成一片。
+const SHADOW_MIN_EXTENT = 240;
+const SHADOW_MAX_EXTENT = 1300;
+
+/** sRGB 十六进制 → 线性空间的 vec3 节点（着色器里的颜色必须是线性值） */
+function linearColor(hex) {
+  const color = new Color(hex).convertSRGBToLinear();
+  return vec3(color.r, color.g, color.b);
+}
+
+/** JS 侧的 smoothstep，用于在 CPU 上推导昼夜系数 */
+function smoothstepRange(edge0, edge1, x) {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 export class Scene3D {
   /**
    * @param {HTMLElement} container
@@ -76,12 +133,25 @@ export class Scene3D {
     this.controls = null;
 
     this.skyTexture = null;
+    this.skyDome = null;
     this.pmremGenerator = null;
     this.envRenderTarget = null;
     this.sunLight = null;
     this.hemiLight = null;
-    // 一天中的时刻（6~18 时），默认下午三点，与旧版固定光位接近
+    // 一天中的时刻（0~24 时），默认下午三点，与旧版固定光位接近
     this.timeOfDay = 15;
+    // 夜间系数 0~1：由太阳高度推导，同时驱动天空、光照、雾色与所有材质的窗光/路灯
+    this.nightFactor = 0;
+    // 共享给天空穹顶的夜间 uniform
+    this.uNight = uniform(0);
+    // 后处理管线：pass → 选择性 Bloom → 暗角 → SMAA
+    this.renderPipeline = null;
+    // 主光方向（单位向量，指向光源），阴影对焦与水面高光共用
+    this.sunDirection = new Vector3(0.5, 0.8, 0.4).normalize();
+    // 阴影相机当前对焦点（世界坐标，纹素对齐后）
+    this.shadowFocus = new Vector3();
+    // 世界半径，供阴影对焦时钳制
+    this.worldHalfSize = 1000;
     // 持续渲染：水面动画期间保持帧循环，静止时仍可停帧
     this.continuous = false;
     // 机位过渡状态（moveCamera 写入，tick 推进）
@@ -115,6 +185,10 @@ export class Scene3D {
     await this.setupEnvironment();
     this.setupLighting();
     this.createControls();
+    // 光源与视点都就绪后再做第一次阴影对焦
+    this.updateShadowFocus();
+    // 后处理必须在场景与相机就绪之后构建：pass 会捕获这两者
+    this.setupRenderPipeline();
 
     this.observeResize();
     this.startLoop();
@@ -159,6 +233,9 @@ export class Scene3D {
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
+    // 后处理一帧会渲多遍，自动重置会让 HUD 只看到最后一个全屏 pass 的统计；
+    // 改为手动在帧首 reset，统计口径才是"整条管线"
+    this.renderer.info.autoReset = false;
 
     // 渲染器会自己创建 canvas，挂到容器里即可
     this.container.appendChild(this.renderer.domElement);
@@ -210,7 +287,6 @@ export class Scene3D {
     skyTexture.needsUpdate = true;
 
     this.skyTexture = skyTexture;
-    this.scene.background = skyTexture;
 
     // PMREM 把等距柱状贴图预卷积成不同粗糙度级别的环境贴图，
     // PBR 材质靠它得到柔和的天空反射。
@@ -230,6 +306,63 @@ export class Scene3D {
       console.warn('[3D] 环境贴图生成失败，改用无反射模式：', error);
       this.scene.environment = null;
     }
+
+    // 背景交给可昼夜混合的天空穹顶；等距柱状贴图只保留给 PMREM 环境光
+    this.createSkyDome();
+  }
+
+  /**
+   * 天空穹顶（昼夜渐变）
+   *
+   * 为什么不用 scene.background 直接换贴图：
+   *   背景贴图无法在昼夜之间连续过渡，只能硬切；而拖时间滑杆时硬切非常明显。
+   *   用一个大球 + 渐变节点，把夜间系数作为 uniform，同一份几何就能平滑入夜。
+   *
+   * 穹顶半径要小于相机远平面（9000），且每帧跟随相机位置：
+   * 否则相机拉到最远机位时，背向的地平线会被远平面裁掉。
+   */
+  createSkyDome() {
+    const geometry = new SphereGeometry(5000, 32, 20);
+    const material = new MeshBasicNodeMaterial({
+      side: BackSide,
+      depthWrite: false,
+      // 雾会把穹顶也染成雾色，地平线就会失去渐变
+      fog: false,
+    });
+
+    const dir = normalize(positionLocal);
+    const height = dir.y;
+    // 地平线以上：地平线色 → 顶部色；地平线以下：地面色 → 地平线色
+    const upper = smoothstep(float(0), float(0.62), height);
+    const lower = smoothstep(float(0), float(0.42), height.negate());
+
+    const dayColor = mix(
+      mix(linearColor(SKY_HORIZON), linearColor(SKY_TOP), upper),
+      linearColor(SKY_GROUND),
+      lower
+    );
+    const nightColor = mix(
+      mix(linearColor(SKY_NIGHT_HORIZON), linearColor(SKY_NIGHT_TOP), upper),
+      linearColor(SKY_NIGHT_GROUND),
+      lower
+    );
+
+    // 城市辉光：贴着地平线的一条暖色带，越接近地平面越亮
+    const glowBand = smoothstep(float(0), float(0.2), abs(height)).oneMinus();
+    const nightWithGlow = nightColor.add(
+      linearColor(CITY_GLOW_COLOR).mul(glowBand).mul(this.uNight).mul(0.85)
+    );
+
+    material.colorNode = mix(dayColor, nightWithGlow, this.uNight);
+
+    const dome = new Mesh(geometry, material);
+    dome.name = 'sky-dome';
+    dome.frustumCulled = false;
+    dome.renderOrder = -1;
+
+    this.scene.add(dome);
+    this.scene.background = null;
+    this.skyDome = dome;
   }
 
   setupLighting() {
@@ -265,63 +398,143 @@ export class Scene3D {
   }
 
   /**
-   * 设置一天中的时刻（6~18 时）
+   * 设置一天中的时刻（0~24 时）
    *
-   * 只改三样东西：太阳方向、太阳色温/强度、曝光与雾色。
-   * 天空渐变贴图与 PMREM 环境贴图不重建 —— 一次重建要几毫秒，
-   * 拖动滑杆时会明显卡顿，而"光从哪边来"才是人眼最先读到的信息。
+   * 昼夜不是"把灯调暗"：天空、雾、环境光、平行光方向与强度必须一起变，
+   * 否则会出现"黑夜配白天天空"这种一眼假的状态。
+   * 夜间平行光切换到固定方位的月光，避免太阳弧线走到地平线以下、
+   * 光从地底往上打。
    *
-   * @param {number} hour 小时（会被钳到 6~18）
-   * @returns {Vector3} 由场景指向太阳的单位向量，供水面高光同步
+   * 天空与 PMREM 都不重建：穹顶颜色由 uniform 混合，拖滑杆不会卡。
+   *
+   * @param {number} hour 小时（会被钳到 0~24）
+   * @returns {Vector3} 由场景指向主光源的单位向量，供水面高光同步
    */
   setTimeOfDay(hour) {
-    const h = Math.min(SUNSET_HOUR, Math.max(SUNRISE_HOUR, hour));
+    const h = Math.min(24, Math.max(0, hour));
     this.timeOfDay = h;
 
     const t = (h - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR);
-    // 太阳高度：日出日落为 0，正午为 1
-    const elevation = Math.sin(Math.PI * t);
+    // 太阳高度：6 点与 18 点为 0，正午为 1，夜间为负
+    const altitude = Math.sin(Math.PI * t);
+    const daylight = smoothstepRange(-0.12, 0.16, altitude);
+    const night = 1 - daylight;
+    this.nightFactor = night;
 
     if (this.sunLight) {
-      // 沿东→西的圆弧走，另给一个固定的南向偏移，
-      // 让影子始终带南北分量，不会在正午变成一条正东西的细线
+      // 白天沿东→西的圆弧走；夜间插值到固定月光方位。
+      // 这里只算"方向"，光源位置由 updateShadowFocus 按当前视点摆放
       const azimuth = Math.PI * t;
-      this.sunLight.position.set(
+      const sunDirection = new Vector3(
         Math.cos(azimuth) * SUN_DISTANCE,
-        160 + elevation * 960,
+        160 + Math.max(0, altitude) * 960,
         520
-      );
+      ).normalize();
+      const moonDirection = new Vector3(-560, 1100, 420).normalize();
+      this.sunDirection.copy(sunDirection).lerp(moonDirection, night).normalize();
+
+      this.sunLight.position.copy(this.sunDirection).multiplyScalar(SUN_DISTANCE);
       this.sunLight.target.position.set(0, 0, 0);
       this.sunLight.target.updateMatrixWorld();
 
-      this.sunLight.intensity = 0.35 + elevation * 1.35;
+      const dayIntensity = 0.35 + Math.max(0, altitude) * 1.35;
+      this.sunLight.intensity = dayIntensity * (1 - night) + 0.16 * night;
       this.sunLight.color
         .set(SUN_LOW_COLOR)
-        .lerp(new Color(SUN_HIGH_COLOR), elevation);
+        .lerp(new Color(SUN_HIGH_COLOR), Math.max(0, altitude))
+        .lerp(new Color(MOON_COLOR), night);
     }
 
     if (this.hemiLight) {
-      this.hemiLight.intensity = 0.2 + elevation * 0.22;
+      const dayIntensity = 0.2 + Math.max(0, altitude) * 0.22;
+      this.hemiLight.intensity = dayIntensity * (1 - night) + 0.07 * night;
+      this.hemiLight.color.set(HEMI_DAY_SKY).lerp(new Color(HEMI_NIGHT_SKY), night);
+      this.hemiLight.groundColor
+        .set(HEMI_DAY_GROUND)
+        .lerp(new Color(HEMI_NIGHT_GROUND), night);
     }
 
     if (this.renderer) {
-      this.renderer.toneMappingExposure = 0.9 + elevation * 0.15;
+      // 夜间略提曝光，让窗光与路灯真正"亮"起来，而不是整体压成一团黑
+      const dayExposure = 0.9 + Math.max(0, altitude) * 0.15;
+      this.renderer.toneMappingExposure = dayExposure * (1 - night) + night;
     }
 
     if (this.scene?.fog) {
-      this.scene.fog.color
-        .set(FOG_DUSK_COLOR)
-        .lerp(new Color(FOG_COLOR), elevation);
+      const dayFog = new Color(FOG_DUSK_COLOR).lerp(
+        new Color(FOG_COLOR),
+        Math.max(0, altitude)
+      );
+      this.scene.fog.color.copy(dayFog).lerp(new Color(FOG_NIGHT_COLOR), night);
     }
 
     if (this.scene) {
-      // 环境反射强度随太阳高度收放，日落时整体压暗
-      this.scene.environmentIntensity = 0.35 + elevation * 0.25;
+      // 环境反射强度随太阳高度收放；夜间压到很低，
+      // 否则白天的环境贴图会把楼照成"夜里的白天"
+      this.scene.environmentIntensity = 0.06 + daylight * 0.49;
     }
+
+    this.uNight.value = night;
+
+    // 光源方向变了，阴影相机要重新对焦到当前视点
+    if (this.controls) this.updateShadowFocus();
 
     this.invalidate();
 
     return this.sunLight ? this.sunLight.position.clone().normalize() : new Vector3(0, 1, 0);
+  }
+
+  /**
+   * 阴影相机跟随视点
+   *
+   * 问题：一张 2048 阴影贴图铺满 2km，纹素约 1.2m，
+   *   楼根、路灯、驳岸的阴影全部糊成一块，近景立刻露馅。
+   *
+   * 做法：正交阴影相机始终对准当前观察点，范围随视距收放。
+   *   远景总览时范围大、精度低（反正看不清），近景自动收紧到 300m 左右，
+   *   纹素降到 0.3m 上下。
+   *
+   * 纹素对齐：对焦点按纹素尺寸取整，相机平移时阴影边缘不会"游泳"。
+   * normalBias 必须跟着纹素收小，否则细纹素下阴影会浮离物体。
+   */
+  updateShadowFocus() {
+    const sun = this.sunLight;
+    if (!sun || !this.controls) return;
+
+    const distance = this.getViewDistance();
+    const extent = Math.min(
+      SHADOW_MAX_EXTENT,
+      Math.max(SHADOW_MIN_EXTENT, distance * 0.8)
+    );
+
+    // 对焦点钳在世界范围内，避免用户平移出城后阴影跟着跑到空处
+    const limit = Math.max(0, this.worldHalfSize - extent * 0.5);
+    const focusX = Math.min(limit, Math.max(-limit, this.controls.target.x));
+    const focusZ = Math.min(limit, Math.max(-limit, this.controls.target.z));
+
+    // 纹素对齐：把对焦点吸附到阴影贴图的纹素网格
+    const texel = (extent * 2) / sun.shadow.mapSize.x;
+    const snappedX = Math.round(focusX / texel) * texel;
+    const snappedZ = Math.round(focusZ / texel) * texel;
+
+    this.shadowFocus.set(snappedX, 0, snappedZ);
+    sun.target.position.copy(this.shadowFocus);
+    sun.position.copy(this.shadowFocus).addScaledVector(this.sunDirection, SUN_DISTANCE);
+    sun.target.updateMatrixWorld();
+
+    const shadowCamera = sun.shadow.camera;
+    shadowCamera.left = -extent;
+    shadowCamera.right = extent;
+    shadowCamera.top = extent;
+    shadowCamera.bottom = -extent;
+    shadowCamera.near = Math.max(20, SUN_DISTANCE - extent * 1.6);
+    shadowCamera.far = SUN_DISTANCE + extent * 2;
+    shadowCamera.updateProjectionMatrix();
+
+    // 纹素越小，需要的 normalBias 越小；固定 2.5 会让小纹素下的阴影浮起来
+    sun.shadow.normalBias = Math.max(0.35, texel * 1.8);
+    sun.shadow.bias = -0.0002;
+    sun.shadow.needsUpdate = true;
   }
 
   createControls() {
@@ -342,6 +555,56 @@ export class Scene3D {
   }
 
   /**
+   * 后处理管线
+   *
+   * 顺序：场景 pass（output + emissive + normal）→ GTAO 环境光遮蔽 →
+   * 选择性 Bloom → 暗角 → SMAA。
+   * 为什么 Bloom 只吃 emissive 通道：
+   *   全屏阈值泛光会把天空、浅色墙面一起糊亮，白天画面立刻"发雾"；
+   *   只让窗光、路灯这些真正该发光的部分进泛光，白天几乎无感、夜间才是主角。
+   *
+   * SMAA 必须放在色调映射之前（线性空间），比在 sRGB 上做更干净。
+   * 启用后处理会绕过 MSAA，所以这一步不是可选项。
+   */
+  setupRenderPipeline() {
+    const scenePass = pass(this.scene, this.camera);
+    // normal 通道给 GTAO 用：只靠深度重建法线会在楼体边缘产生噪点
+    scenePass.setMRT(mrt({ output, emissive, normal: normalView }));
+
+    const sceneColor = scenePass.getTextureNode('output');
+    const emissiveColor = scenePass.getTextureNode('emissive');
+    // strength / radius / threshold：阈值给 0，emissive 通道本身就是"该发光的东西"
+    const bloomPass = bloom(emissiveColor, 1.1, 0.55, 0);
+
+    // 环境光遮蔽：半分辨率足够，补楼根、路缘、驳岸的接触阴影
+    const aoPass = ao(
+      scenePass.getTextureNode('depth'),
+      scenePass.getTextureNode('normal'),
+      this.camera
+    );
+    aoPass.resolutionScale = 0.5;
+    const ambientOcclusion = mix(float(1), aoPass.getTextureNode().r, 0.75);
+
+    // 轻暗角：把视线收向画面中心，成本只有一次全屏乘法
+    const centerDistance = screenUV.sub(0.5).length();
+    const vignette = smoothstep(float(0.32), float(0.72), centerDistance)
+      .mul(0.32)
+      .oneMinus();
+
+    // AO 只压场景本身，不压 Bloom：否则窗光会在墙角被一起吃掉
+    const occluded = vec4(sceneColor.rgb.mul(ambientOcclusion), sceneColor.a);
+    const composite = occluded.add(bloomPass);
+    const graded = vec4(composite.rgb.mul(vignette), float(1));
+
+    this.renderPipeline = new RenderPipeline(this.renderer);
+    this.scenePass = scenePass;
+    this.bloomPass = bloomPass;
+    this.aoPass = aoPass;
+    this.smaaPass = smaa(graded);
+    this.renderPipeline.outputNode = this.smaaPass;
+  }
+
+  /**
    * 按世界尺度调整雾与阴影范围
    * 世界变大时阴影相机要同步放大，否则边缘的阴影会缺失
    * @param {number} halfSize 世界半径
@@ -357,15 +620,8 @@ export class Scene3D {
     }
 
     if (this.sunLight) {
-      const extent = halfSize * 1.35;
-      const shadowCamera = this.sunLight.shadow.camera;
-      shadowCamera.left = -extent;
-      shadowCamera.right = extent;
-      shadowCamera.top = extent;
-      shadowCamera.bottom = -extent;
-      shadowCamera.far = halfSize * 4.5;
-      shadowCamera.updateProjectionMatrix();
-      this.sunLight.shadow.needsUpdate = true;
+      this.worldHalfSize = halfSize;
+      this.updateShadowFocus();
     }
 
     this.invalidate();
@@ -433,6 +689,8 @@ export class Scene3D {
    *   这也让滚轮缩放、触摸操作同样生效。
    */
   handleControlChange() {
+    // 视点移动后阴影范围与对焦点都要跟着走
+    this.updateShadowFocus();
     this.startLoop();
   }
 
@@ -448,7 +706,12 @@ export class Scene3D {
 
     if (this.needsRender || cameraChanged) {
       for (const callback of this.beforeRenderCallbacks) callback();
-      this.renderer.render(this.scene, this.camera);
+      // 天空穹顶跟随相机：半径固定 5000，永远在远平面之内，同时消除视差
+      if (this.skyDome) this.skyDome.position.copy(this.camera.position);
+      // 多 pass 一帧，手动重置统计，HUD 才能读到整条管线的 drawcall
+      this.renderer.info.reset();
+      if (this.renderPipeline) this.renderPipeline.render();
+      else this.renderer.render(this.scene, this.camera);
       this.needsRender = false;
     }
 
@@ -502,6 +765,8 @@ export class Scene3D {
     this.controls.target.lerpVectors(move.fromTarget, move.toTarget, eased);
     this.camera.lookAt(this.controls.target);
     this.needsRender = true;
+    // 机位过渡不走 OrbitControls 的 change 事件，阴影要手动跟随
+    this.updateShadowFocus();
 
     if (t >= 1) {
       this.cameraMove = null;
@@ -545,6 +810,21 @@ export class Scene3D {
     // 先停帧循环，避免释放过程中还在渲染
     this.stopLoop();
     this.beforeRenderCallbacks.clear();
+
+    if (this.renderPipeline) {
+      this.renderPipeline.dispose();
+      this.renderPipeline = null;
+    }
+    // 效果节点各自持有 RenderTarget，RenderPipeline.dispose 不负责它们
+    this.scenePass?.dispose();
+    this.bloomPass?.dispose();
+    this.aoPass?.dispose();
+    this.smaaPass?.dispose();
+    this.scenePass = null;
+    this.bloomPass = null;
+    this.aoPass = null;
+    this.smaaPass = null;
+    this.skyDome = null;
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();

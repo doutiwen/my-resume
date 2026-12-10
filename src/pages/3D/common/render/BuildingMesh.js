@@ -76,11 +76,13 @@ import {
   floor,
   fract,
   fwidth,
+  max,
   mix,
   normalize,
   sin,
   smoothstep,
   step,
+  uniform,
 } from 'three/tsl';
 import { BUILDING_PROTOTYPES } from './BuildingPrototypes.js';
 
@@ -96,8 +98,83 @@ export class BuildingMesh {
     this.items = [];
     // 所有原型共用一个材质：差异全在实例属性里，没必要每个原型编一份着色器
     this.material = null;
+    // 夜间系数（0~1），由 Scene3D.setTimeOfDay 同步；只影响窗光自发光
+    this.uNight = uniform(0);
+    // 入场动画状态：null 表示未播放过
+    this.intro = null;
+    this.introDummy = new Object3D();
     // 每个原型一个 InstancedMesh，这里记录批次信息供 HUD 展示
     this.batches = [];
+  }
+
+  /** 同步昼夜系数：白天为 0，窗光完全关闭，不会影响白天的画面 */
+  setNightFactor(value) {
+    this.uNight.value = Math.min(1, Math.max(0, value));
+  }
+
+  /**
+   * 播放入场动画：所有楼从地面升起，按到城市中心的距离错峰
+   *
+   * 只改实例矩阵，不改几何、不重建批次：
+   *   660 栋楼每帧重写矩阵在 CPU 上是零头开销，
+   *   而矩阵驱动的阴影会跟着楼一起长高，不需要额外处理。
+   */
+  playIntro({ duration = 1.3, stagger = 0.5 } = {}) {
+    if (!this.items.length) return false;
+    this.intro = { duration, stagger, elapsed: 0, active: true };
+    this.updateIntro(0);
+    return true;
+  }
+
+  /**
+   * 推进入场动画
+   * @param {number} delta 秒
+   * @returns {boolean} 是否仍在播放
+   */
+  advanceIntro(delta) {
+    const intro = this.intro;
+    if (!intro?.active) return false;
+
+    intro.elapsed += Math.max(0, Math.min(0.1, delta));
+    if (intro.elapsed >= intro.duration + intro.stagger) {
+      intro.active = false;
+      this.updateIntro(intro.duration + intro.stagger);
+      return false;
+    }
+
+    this.updateIntro(intro.elapsed);
+    return true;
+  }
+
+  /** 按当前时间重写所有实例的矩阵 */
+  updateIntro(elapsed) {
+    const intro = this.intro;
+    if (!intro) return;
+
+    const dummy = this.introDummy;
+    for (const item of this.items) {
+      const list = item.mesh.userData.buildings;
+      for (let i = 0; i < list.length; i++) {
+        const building = list[i];
+        // 离中心越远越晚动工，城市从核心区向外长开
+        const delay = item.delays[i] * intro.stagger;
+        const t = Math.max(0, Math.min(1, (elapsed - delay) / intro.duration));
+        // easeInOutCubic：起步与收尾都慢，中段升起，读起来像"施工"而不是弹簧
+        const eased =
+          t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        // 底面锚定：几何原点在楼底，只缩 Y 不会陷进地面
+        const height = Math.max(0.001, building.height * eased);
+        // 横向同时从 82% 展开到 100%，避免升起时像一张纸片
+        const footprint = 0.82 + 0.18 * eased;
+
+        dummy.position.set(building.center[0], building.baseY, building.center[1]);
+        dummy.rotation.set(0, building.rotation, 0);
+        dummy.scale.set(building.width * footprint, height, building.depth * footprint);
+        dummy.updateMatrix();
+        item.mesh.setMatrixAt(i, dummy.matrix);
+      }
+      item.mesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /**
@@ -227,10 +304,27 @@ export class BuildingMesh {
     );
     const metalness = mix(float(0.02), float(0.3), windowMask);
 
+    // ---- 8. 夜间窗光 ----
+    // 亮灭用独立哈希：复用亮度哈希的话，整片立面会同时变亮变暗，
+    // 读起来像呼吸灯，而不是"不同住户开着不同的灯"
+    const litSeed = fract(sin(cellId.mul(float(2.17))).mul(float(43758.5453)));
+    const lit = step(float(0.56), litSeed);
+    // 首层橱窗常亮：夜景里最亮的一层永远是临街商业
+    const litMask = max(lit, groundBand.mul(float(0.92))).mul(windowMask);
+    // 玻璃幕墙偏冷白，住宅/砖石偏暖黄
+    const lampColor = mix(vec3(1.0, 0.68, 0.34), vec3(0.68, 0.8, 1.0), isGlass);
+    const emissiveWindows = lampColor
+      .mul(litMask)
+      .mul(mix(float(0.7), float(1.5), windowHash))
+      .mul(this.uNight)
+      .mul(2.6);
+
     const material = new MeshStandardNodeMaterial();
     material.colorNode = finalColor;
     material.roughnessNode = roughness;
     material.metalnessNode = metalness;
+    // 自发光同时参与光照与 MRT 的 emissive 通道，后处理只对这一通道做 Bloom
+    material.emissiveNode = emissiveWindows;
 
     return material;
   }
@@ -262,6 +356,9 @@ export class BuildingMesh {
       const tints = new Float32Array(list.length * 3);
       const poses = new Float32Array(list.length * 3);
       const styles = new Float32Array(list.length * 3);
+      // 入场动画的错峰权重：0 = 城市中心，1 = 最外围
+      const delays = new Float32Array(list.length);
+      const halfSize = city.halfSize || 1000;
 
       const mesh = new InstancedMesh(geometry, this.material, list.length);
       mesh.name = `buildings-${id}`;
@@ -291,6 +388,11 @@ export class BuildingMesh {
         styles[i * 3] = building.variantSeed;
         styles[i * 3 + 1] = building.facade;
         styles[i * 3 + 2] = building.pitchScale;
+
+        delays[i] = Math.min(
+          1,
+          Math.hypot(building.center[0], building.center[1]) / halfSize
+        );
       }
 
       geometry.setAttribute('instanceTint', new InstancedBufferAttribute(tints, 3));
@@ -306,7 +408,7 @@ export class BuildingMesh {
       mesh.computeBoundingSphere();
 
       this.object3d.add(mesh);
-      this.items.push({ mesh, geometry });
+      this.items.push({ mesh, geometry, delays });
       this.batches.push({ id, label: prototype.label, count: list.length });
     }
 
@@ -337,6 +439,7 @@ export class BuildingMesh {
       this.material.dispose();
       this.material = null;
     }
+    this.intro = null;
     this.items = [];
     this.batches = [];
   }

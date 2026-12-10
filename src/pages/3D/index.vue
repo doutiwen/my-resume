@@ -210,6 +210,54 @@
   let waterElapsed = 0;
   let lastWaterFrame = 0;
 
+  // 建筑入场动画：独立的短生命周帧循环，结束后自动停
+  let introHandle = null;
+  let introLastFrame = 0;
+  let buildingIntroActive = false;
+
+  /**
+   * 建筑入场动画
+   *
+   * 为什么不用 CSS / 遮罩：动画改的是实例矩阵本身，
+   * 阴影、拾取、LOD 全都自动跟着楼体走，不需要额外同步。
+   * 屋顶设备在楼体升完之前不出现，否则会悬在半空。
+   */
+  function startBuildingIntro() {
+    if (!buildingMesh) return;
+    buildingMesh.playIntro({ duration: 1.3, stagger: 0.5 });
+    buildingIntroActive = true;
+    if (rooftopMesh) rooftopMesh.object3d.visible = false;
+    scene3D?.setContinuous(true);
+    introLastFrame = performance.now();
+
+    const tick = (now) => {
+      const delta = Math.min(0.1, (now - introLastFrame) / 1000);
+      introLastFrame = now;
+      const active = buildingMesh?.advanceIntro(delta) ?? false;
+      scene3D?.invalidate();
+
+      if (active) {
+        introHandle = requestAnimationFrame(tick);
+        return;
+      }
+
+      introHandle = null;
+      buildingIntroActive = false;
+      // 楼体结束后按图层与距离恢复屋顶设备
+      applyVisibility();
+      // 水面动画没开时，把持续渲染关掉，回到静止停帧
+      if (!waterAnimated.value) scene3D?.setContinuous(false);
+    };
+
+    introHandle = requestAnimationFrame(tick);
+  }
+
+  function stopBuildingIntro() {
+    if (introHandle) cancelAnimationFrame(introHandle);
+    introHandle = null;
+    buildingIntroActive = false;
+  }
+
   /**
    * 水面动画驱动
    * 用 rAF 自己控节奏而不是让渲染器全速跑：水面波纹 30fps 足够，
@@ -254,11 +302,15 @@
     scene3D?.invalidate();
   });
 
-  /** 把时段同步给场景光照与水面高光方向 */
+  /** 把时段同步给场景光照、水面高光与各材质的夜间发光 */
   function applyTimeOfDay() {
     if (!scene3D) return;
     const direction = scene3D.setTimeOfDay(hour.value);
+    const night = scene3D.nightFactor;
     waterSurface?.setSunDirection(direction.x, direction.y, direction.z);
+    waterSurface?.setNightFactor(night);
+    buildingMesh?.setNightFactor(night);
+    streetLightMesh?.setNightFactor(night);
   }
 
   /** 用户开关 + 距离 LOD 一起决定最终可见性 */
@@ -270,8 +322,11 @@
 
     if (buildingMesh) buildingMesh.object3d.visible = layerVisible('buildings');
     if (rooftopMesh) {
+      // 入场动画期间强制隐藏，避免屋顶设备悬在还没升起的楼体上方
       rooftopMesh.object3d.visible =
-        layerVisible('rooftops') && distance < LOD_ROOFTOP_DISTANCE;
+        !buildingIntroActive &&
+        layerVisible('rooftops') &&
+        distance < LOD_ROOFTOP_DISTANCE;
     }
     if (treeMesh) {
       treeMesh.object3d.visible = layerVisible('trees') && distance < LOD_TREE_DISTANCE;
@@ -407,6 +462,8 @@
   async function generate() {
     if (!scene3D || generating.value) return;
 
+    // 上一次入场动画可能还在跑，先停掉再换城
+    stopBuildingIntro();
     generating.value = true;
     // 让出一帧，让「生成中」提示先画出来
     await nextTick();
@@ -455,6 +512,9 @@
       // 雾与阴影范围随世界尺度调整
       scene3D.applyWorldScale(city.halfSize);
 
+      // 建筑与路灯此时才建好，需要把当前时段（可能是夜景）补同步一次
+      applyTimeOfDay();
+
       notes.value = city.providers.notes;
       stats.value = {
         elapsedMs: city.stats.elapsedMs,
@@ -483,6 +543,7 @@
       };
 
       applyVisibility();
+      startBuildingIntro();
       scene3D.invalidate();
       // 等渲染帧结束后再取 renderer.info
       requestAnimationFrame(refreshRenderStats);
@@ -541,6 +602,7 @@
 
   onUnmounted(() => {
     // 先停动画与内容，再释放反射、场景壳与 Worker
+    stopBuildingIntro();
     stopWaterAnimation();
     removeReflectionHook?.();
     removeReflectionHook = null;

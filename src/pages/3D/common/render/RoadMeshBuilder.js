@@ -79,6 +79,17 @@ const SKIRT_DEPTH = 4.2;
 const BRIDGE_SKIRT_DEPTH = 6.5;
 // 交叉口补片颜色，比车行道略深，读起来像整体浇筑的路面
 const JUNCTION_COLOR = '#2b3034';
+// 路缘石：比人行道更亮的混凝土色，15cm 的立面才读得出来
+const CURB_COLOR = '#93948d';
+// 斑马线 / 停止线（与车道标线同色，白色涂料不纯白）
+const CROSSWALK_COLOR = '#d9d6cc';
+const CROSSWALK_STRIPE_WIDTH = 0.45;
+const CROSSWALK_GAP = 0.6;
+const CROSSWALK_STRIPES = 5;
+const CROSSWALK_DEPTH =
+  CROSSWALK_STRIPES * CROSSWALK_STRIPE_WIDTH + (CROSSWALK_STRIPES - 1) * CROSSWALK_GAP;
+// 抬高 2cm：与路面留出深度差，避免共面闪烁
+const CROSSWALK_LIFT = 0.02;
 
 // 标准车道宽度（米）。实际车道数 = 车道层宽度 / 该值后取整
 const LANE_WIDTH = 3.25;
@@ -97,6 +108,57 @@ function getBucket(map, key) {
     map.set(key, bucket);
   }
   return bucket;
+}
+
+/**
+ * 车道层在横断面上的外边界（相对中心线的米制偏移）
+ * 斑马线要横跨整条车行道；人行道与绿化带不铺斑马线
+ */
+function getCarriagewaySpan(template, roadWidth) {
+  let cursor = -roadWidth / 2;
+  let left = Infinity;
+  let right = -Infinity;
+  for (const layer of template.layers) {
+    const layerLeft = cursor;
+    const layerRight = cursor + layer.width;
+    cursor = layerRight;
+    if (layer.type === 'carriageway') {
+      left = Math.min(left, layerLeft);
+      right = Math.max(right, layerRight);
+    }
+  }
+  if (!Number.isFinite(left) || right - left < 3) return null;
+  return { left, right };
+}
+
+/** 交叉口质心预处理：斑马线要靠它找到"这个路口在哪" */
+function prepareJunctions(intersections) {
+  if (!intersections?.length) return [];
+  return intersections.map((item) => {
+    const polygon = item.polygon || [];
+    let cx = 0;
+    let cz = 0;
+    for (const p of polygon) {
+      cx += p[0];
+      cz += p[1];
+    }
+    const count = Math.max(1, polygon.length);
+    return { polygon, cx: cx / count, cz: cz / count };
+  });
+}
+
+/** 找离端点最近的路口；超过阈值说明这条路的端点不在路口上 */
+function nearestJunction(junctions, x, z, maxDistance = 90) {
+  let best = null;
+  let bestDistance = maxDistance;
+  for (const junction of junctions) {
+    const distance = Math.hypot(junction.cx - x, junction.cz - z);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = junction;
+    }
+  }
+  return best;
 }
 
 /**
@@ -238,6 +300,8 @@ export class RoadMeshBuilder {
     for (const road of roads) {
       this.addRoad(buckets, road);
     }
+    // 斑马线依赖路口多边形定位，必须在路口补片之前算好
+    this.addCrosswalks(buckets, roads, city.intersections);
     this.addIntersections(buckets, city.intersections);
 
     for (const [key, bucket] of buckets) {
@@ -277,7 +341,15 @@ export class RoadMeshBuilder {
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
 
-      const color = new Color(key === 'junction' ? JUNCTION_COLOR : ROAD_LAYER_COLORS[key] || '#4a5056');
+      const color = new Color(
+        key === 'junction'
+          ? JUNCTION_COLOR
+          : key === 'crosswalk'
+            ? CROSSWALK_COLOR
+            : key === 'curb'
+              ? CURB_COLOR
+              : ROAD_LAYER_COLORS[key] || '#4a5056'
+      );
       const material = new MeshStandardNodeMaterial({
         color,
         roughness: 0.95,
@@ -293,6 +365,8 @@ export class RoadMeshBuilder {
         // 标线是反光涂料，比沥青光滑；这里统一给一个中间值，
         // 逐像素区分沥青与涂料的收益很小，不值得再加一张遮罩
         material.roughness = 0.78;
+      } else if (key === 'crosswalk') {
+        material.roughness = 0.7;
       }
 
       const mesh = new Mesh(geometry, material);
@@ -427,22 +501,55 @@ export class RoadMeshBuilder {
     }
 
     // 6. 侧壁：相邻层高度不同处补立面，最外侧补路基裙边
+    //    内侧 15cm 的矮墙是路缘石，单独进 curb 批次，颜色比人行道更亮。
+    //    低侧不再重复生成（高侧已经补过），省掉一批零高度三角形
+    const curbBucket = getBucket(buckets, 'curb');
     for (let k = 0; k < stations.length - 1; k++) {
       for (let li = 0; li < specs.length; li++) {
         const spec = specs[li];
         const bucket = layerBuckets[li];
 
-        const leftNeighborDy = li > 0 ? specs[li - 1].dy : null;
-        if (leftNeighborDy === null || leftNeighborDy !== spec.dy) {
-          // 最外侧一路向下延伸成路基，内侧只做到基准面（路缘石立面）
-          const bottomDy = leftNeighborDy === null ? -skirtDepth : 0;
-          this.addWall(bucket, stations[k], stations[k + 1], spec.left, spec.dy, bottomDy);
+        const leftNeighbor = li > 0 ? specs[li - 1] : null;
+        if (!leftNeighbor) {
+          // 最外侧一路向下延伸成路基
+          this.addWall(
+            bucket,
+            stations[k],
+            stations[k + 1],
+            spec.left,
+            spec.dy,
+            -skirtDepth
+          );
+        } else if (leftNeighbor.dy < spec.dy) {
+          this.addWall(
+            curbBucket,
+            stations[k],
+            stations[k + 1],
+            spec.left,
+            spec.dy,
+            leftNeighbor.dy
+          );
         }
 
-        const rightNeighborDy = li < specs.length - 1 ? specs[li + 1].dy : null;
-        if (rightNeighborDy === null || rightNeighborDy !== spec.dy) {
-          const bottomDy = rightNeighborDy === null ? -skirtDepth : 0;
-          this.addWall(bucket, stations[k], stations[k + 1], spec.right, spec.dy, bottomDy);
+        const rightNeighbor = li < specs.length - 1 ? specs[li + 1] : null;
+        if (!rightNeighbor) {
+          this.addWall(
+            bucket,
+            stations[k],
+            stations[k + 1],
+            spec.right,
+            spec.dy,
+            -skirtDepth
+          );
+        } else if (rightNeighbor.dy < spec.dy) {
+          this.addWall(
+            curbBucket,
+            stations[k],
+            stations[k + 1],
+            spec.right,
+            spec.dy,
+            rightNeighbor.dy
+          );
         }
       }
     }
@@ -464,6 +571,143 @@ export class RoadMeshBuilder {
     const b = addVertex(bucket, x1, s1.y + topDy, z1);
     const c = addVertex(bucket, x1, s1.y + bottomDy, z1);
     const d = addVertex(bucket, x0, s0.y + bottomDy, z0);
+
+    addTriangle(bucket, a, b, c);
+    addTriangle(bucket, a, c, d);
+  }
+
+  /**
+   * 斑马线与停止线
+   *
+   * 每条道路的两端都生成一组，而不是按路口去重：
+   *   一个四岔路口有四个来向，本来就该有四条斑马线。
+   * 位置由"路口多边形沿该道路方向的支撑距离"决定，
+   *   不依赖道路等级或固定偏移，宽窄路口都能贴边。
+   */
+  addCrosswalks(buckets, roads, intersections) {
+    const junctions = prepareJunctions(intersections);
+    if (!junctions.length) return;
+
+    const bucket = getBucket(buckets, 'crosswalk');
+
+    for (const road of roads) {
+      // 桥面不画斑马线
+      if (road.bridge) continue;
+      const template = ROAD_TEMPLATES[road.templateId] || ROAD_TEMPLATES.local;
+      const span = getCarriagewaySpan(template, road.width);
+      if (!span) continue;
+
+      const pts = road.centerline;
+      if (!pts || pts.length < 2) continue;
+
+      // 起点端：来车方向是从路段驶向路口，停止线在右侧半幅
+      this.addCrosswalkAt(bucket, pts[0], pts[1], junctions, span, 1);
+      // 终点端：方向反过来
+      this.addCrosswalkAt(
+        bucket,
+        pts[pts.length - 1],
+        pts[pts.length - 2],
+        junctions,
+        span,
+        -1
+      );
+    }
+  }
+
+  /**
+   * 在一条道路的某一端生成斑马线与停止线
+   * @param {number} approachSide 1 = 起点端（来车沿 +along 反方向驶入路口），-1 = 终点端
+   */
+  addCrosswalkAt(bucket, endpoint, innerPoint, junctions, span, approachSide) {
+    const junction = nearestJunction(junctions, endpoint[0], endpoint[2]);
+    if (!junction) return;
+
+    let dx = innerPoint[0] - endpoint[0];
+    let dz = innerPoint[2] - endpoint[2];
+    const segmentLength = Math.hypot(dx, dz);
+    // 太短的路段放不下斑马线 + 停止线，直接跳过
+    if (segmentLength < 12) return;
+    dx /= segmentLength;
+    dz /= segmentLength;
+
+    // 路口多边形在该方向上的支撑距离 = 路口边缘离节点中心多远
+    let junctionEdge = 0;
+    for (const p of junction.polygon) {
+      junctionEdge = Math.max(
+        junctionEdge,
+        (p[0] - endpoint[0]) * dx + (p[1] - endpoint[2]) * dz
+      );
+    }
+    junctionEdge = Math.max(0, junctionEdge);
+
+    const bandStart = junctionEdge + 0.9;
+    if (bandStart + CROSSWALK_DEPTH + 2.6 > segmentLength * 0.8) return;
+
+    const normalX = -dz;
+    const normalZ = dx;
+    const y = endpoint[1] + CROSSWALK_LIFT;
+    // 斑马线横跨车行道，两侧各留 0.5m，不压到路缘石
+    const acrossLeft = span.left + 0.5;
+    const acrossRight = span.right - 0.5;
+
+    // 条纹的长边横跨车行道，短边沿车行方向排列
+    for (let i = 0; i < CROSSWALK_STRIPES; i++) {
+      const stripeCenter =
+        bandStart +
+        CROSSWALK_STRIPE_WIDTH * 0.5 +
+        i * (CROSSWALK_STRIPE_WIDTH + CROSSWALK_GAP);
+      this.addRoadPatch(
+        bucket,
+        endpoint,
+        y,
+        dx,
+        dz,
+        normalX,
+        normalZ,
+        acrossLeft,
+        acrossRight,
+        stripeCenter - CROSSWALK_STRIPE_WIDTH * 0.5,
+        stripeCenter + CROSSWALK_STRIPE_WIDTH * 0.5
+      );
+    }
+
+    // 停止线：斑马线外侧 1m，只画来车方向那半幅
+    const stopNear = bandStart + CROSSWALK_DEPTH + 1.0;
+    const stopFar = stopNear + 0.45;
+    const spanCenter = (span.left + span.right) * 0.5;
+    const stopLeft = approachSide > 0 ? span.left + 0.3 : spanCenter;
+    const stopRight = approachSide > 0 ? spanCenter : span.right - 0.3;
+    this.addRoadPatch(
+      bucket,
+      endpoint,
+      y,
+      dx,
+      dz,
+      normalX,
+      normalZ,
+      stopLeft,
+      stopRight,
+      stopNear,
+      stopFar
+    );
+  }
+
+  /** 在水平面上铺一块矩形（across 为横向米制偏移，along 为沿路方向米制偏移） */
+  addRoadPatch(bucket, origin, y, dx, dz, nx, nz, acrossMin, acrossMax, alongMin, alongMax) {
+    const x = origin[0];
+    const z = origin[2];
+    const corner = (across, along) =>
+      addVertex(
+        bucket,
+        x + nx * across + dx * along,
+        y,
+        z + nz * across + dz * along
+      );
+
+    const a = corner(acrossMin, alongMin);
+    const b = corner(acrossMax, alongMin);
+    const c = corner(acrossMax, alongMax);
+    const d = corner(acrossMin, alongMax);
 
     addTriangle(bucket, a, b, c);
     addTriangle(bucket, a, c, d);

@@ -13,14 +13,14 @@
       />
     </label>
 
-    <!-- 时段：6 点日出、18 点日落，改时间会同步太阳方位与水面高光 -->
+    <!-- 时段：覆盖完整昼夜，夜间会点亮窗光与路灯 -->
     <label class="row range">
       <span>时段</span>
       <input
         :value="hour"
         type="range"
-        min="6"
-        max="18"
+        min="0"
+        max="24"
         step="0.1"
         @input="emit('update:hour', Number($event.target.value))"
       />
