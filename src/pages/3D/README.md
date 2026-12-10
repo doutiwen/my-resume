@@ -47,11 +47,17 @@ src/pages/3D/
 ├── components/
 │   ├── ControlPanel.vue         左上面板：种子 / 时段 / 开关 / 图层 / 机位
 │   ├── StatsHud.vue             右上统计：生成与渲染指标、用地图例、说明
-│   ├── AirspaceConsole.vue      低空控制台：网络参数、指标、审批问题、图层开关
+│   ├── AirspaceConsole.vue      低空控制台：网络参数、指标、审批问题、方案槽、图层开关
 │   ├── AirspaceDetail.vue       航路 / 起降点 / 需求点 / 禁飞区详情
+│   ├── ScenarioCompare.vue      A/B 方案对比弹窗
+│   └── PlanCardModal.vue        方案卡预览与 PNG 下载
 └── common/
     ├── classes/
     │   └── Scene3D.js           场景壳：WebGPU/WebGL 双后端、天空、光照、相机、帧循环
+    ├── analysis/                方案级分析：快照 / 对比口径 / 更优判定
+    │   ├── scenario.js
+    │   └── __tests__/
+    ├── planCard.js              Canvas 2D 方案卡：底图 / 航路 / 指标 / 假设
     ├── lowAltitude/             低空域分析层：纯函数、零 three、可单测
     │   ├── demand.js            用地性质 × 面积 → 配送需求点
     │   ├── stationSiting.js     屋顶 / 绿地候选 + 贪心最大覆盖选址
@@ -112,8 +118,10 @@ src/pages/3D/
 index.vue → components
 index.vue → render → (three/webgpu, three/tsl)
 index.vue → lowAltitude → (generator/polygon, 纯数据)
+index.vue → analysis/scenario ← components/AirspaceConsole、ScenarioCompare
+index.vue → planCard → components/PlanCardModal
 index.vue → data(cityWorkerClient / cityTransport / dataSource) → generator
-generator 不 import 任何 three；lowAltitude 不 import 任何 three；render 不反向修改数据
+generator 不 import 任何 three；lowAltitude / analysis 不 import 任何 three；render 不反向修改数据
 ```
 
 ---
@@ -429,6 +437,7 @@ HUD 的 DrawCall 是整条管线口径：GTAO、Bloom 多级降采样与 SMAA �
 | `generator/__tests__/bridges.spec.js` | 桥墩只在水面内且不穿桥面、桥台在岸上、栏杆偏移一致、驳岸顶底关系 |
 | `data/__tests__/cityTransport.spec.js` | 快照无函数、重建采样逐位一致、统计一致、transfer 三个缓冲 |
 | `lowAltitude/__tests__/network.spec.js` | 需求 / 起降点 / 航路 / 禁飞区 / 审批输出、同输入复现、通过航路不穿越禁飞区、首尾坪面高度、低高度层可复现 |
+| `analysis/__tests__/scenario.spec.js` | 快照固化不随网络变化、更优方向、跨种子 / 需求口径警告、审批结论排序、差值格式化 |
 
 ### 10.2 人工验收清单
 
@@ -446,6 +455,10 @@ HUD 的 DrawCall 是整条管线口径：GTAO、Bloom 多级降采样与 SMAA �
 12. 切到 60m：出现驳回航路，审批状态变为「审批驳回」且问题列表可读
 13. 低空图层：航路 / 起降点 / 无人机 / 禁飞区 / 需求点可独立显隐
 14. 点击航路 / 起降点 / 需求点：详情面板字段与画面一致；点审批问题能定位到相关航路
+15. 方案槽：保存 A / B 后继续调参，已存摘要不变；对比弹窗能指出哪边更优
+16. 跨种子或改需求数再存 B：对比出现「不可比」错误警告，但表格仍可读
+17. 复制链接：新标签页打开后自动进入低空模式，种子与三项参数一致
+18. 导出方案卡：预览为深色平面图，下载 PNG 为 2880×1800，文字不重叠
 
 ---
 
@@ -568,17 +581,33 @@ AGL 让航路始终离地 90m，地形只影响航路高度，不影响可飞性
 | `render/AirspaceOverlay.js` | 航路光带（3 批）、起降点、需求点、禁飞区；合并后靠逐顶点 id 反查身份 |
 | `render/DroneFleet.js` | 实例化机队 + 逐实例航空灯闪烁 |
 | `components/AirspaceDetail.vue` | 航路 / 起降点 / 需求点 / 禁飞区详情面板 |
+| `analysis/scenario.js` | 方案快照、对比指标口径、更优判定、不可比警告 |
+| `planCard.js` | Canvas 2D 方案卡：底图 / 航路 / 指标 / 假设，2× 导出 |
+| `components/ScenarioCompare.vue` | A/B 对比弹窗 |
+| `components/PlanCardModal.vue` | 方案卡预览与 PNG 下载 |
 
 ### 15.4 操作与实测
 
 - 底部「低空物流规划」进入；起降点 2/3/4、离地高度 60/90/120m、需求点 16/24/32 可调。
 - 点击航路 / 起降点 / 需求点 / 禁飞区圆环查看详情；悬停有白色高亮与鼠标提示。
 - 控制台的驳回 / 告警项可点击：自动选中相关航路并推进镜头；无路径的驳回会定位到对应需求点。
+- 调参即重算：想留住的版本先存进方案槽，否则下一次点选就被新结果覆盖。
+- 「复制链接」生成带种子与三项参数的深链，打开后自动进入低空模式；「导出方案卡」把当前方案重绘成 PNG。
 - 默认 90m、3 站：20 个需求点全部可飞，覆盖率 100%，平均时效 2.8min，审批通过。
 - 切到 60m：2 条航路无法避障，覆盖率 88%，审批驳回并列出原因。
 - 网络计算约 20–300ms（主线程）；机队仿真独立 rAF，退出低空模式后回到按需渲染。
 
-### 15.5 已知边界
+### 15.5 方案对比、分享与方案卡
+
+- **方案槽**：控制台把当前网络存为 A / B。快照在点击时固化指标与参数，之后调参、重新规划都不会覆盖已存方案；快照保留 network 引用（当前方案卡导出的是实时网络），但不复制航路点。
+- **对比口径**：覆盖率、平均 / P90 时效、冲突数、驳回数、通过率、站数、需求数、审批结论。`analysis/scenario.js` 用 `direction` 与浮点容忍度判定「更优」；差值里的百分比一律是**百分点（pt）**，不是相对变化。
+- **不可比警告**：跨城市种子、需求点数量不同会让覆盖率与通过率失去可比性，标记为错误级警告但**仍允许对比**；起降点 / 高度不同是本次对比的自变量，只做提示。
+- **URL 分享**：`/3d?seed=…&mode=airspace&agl=…&stations=…&demand=…`。只带参数不带结果，由确定性管线重算；参数走白名单校验，非法值直接忽略。打开链接时先生成城市，再自动进入低空模式。
+- **方案卡**：`common/planCard.js` 用 Canvas 2D 按 1440×900 版式平面重绘（路网 / 河流 / 街区、航路、起降点、需求点、禁飞区、指标、参数、审批问题、假设），2× 导出 2880×1800 PNG。
+- **为什么不做三维截图**：截图受机位、时段、后处理与设备像素比影响，换台机器就是另一张图，而且航路常被楼体遮挡。平面重绘稳定、可读，也能把审批问题一起带走。
+- 第一批只做单方案卡，不做对比卡、PDF 或后端存档。
+
+### 15.6 已知边界
 
 - 规划级仿真，不是空管系统：阈值、禁飞区、噪声 / 风险都是示意值。
 - 需求是代理数据；没有订单、人口、地价、产权。

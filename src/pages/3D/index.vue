@@ -76,6 +76,9 @@
       :simulating="airspaceSimulating"
       :layers="airspaceLayers"
       :planning="airspacePlanning"
+      :scenario-a="scenarioA"
+      :scenario-b="scenarioB"
+      :share-url="shareUrl"
       @enter="enterAirspaceMode"
       @exit="exitAirspaceMode"
       @update-option="setAirspaceOption"
@@ -83,6 +86,25 @@
       @toggle-layer="toggleAirspaceLayer"
       @replan="rebuildAirspaceNetwork"
       @locate-issue="locateAirspaceIssue"
+      @save-scenario="saveScenario"
+      @clear-scenario="clearScenario"
+      @compare="compareOpen = true"
+      @export-card="openPlanCard"
+    />
+
+    <ScenarioCompare
+      v-if="compareOpen"
+      :scenario-a="scenarioA"
+      :scenario-b="scenarioB"
+      @close="compareOpen = false"
+    />
+
+    <PlanCardModal
+      :visible="planCardOpen"
+      :network="airspaceNetwork"
+      :city="cityData"
+      :seed="seed"
+      @close="planCardOpen = false"
     />
 
     <AirspaceDetail
@@ -132,6 +154,9 @@
   import StatsHud from './components/StatsHud.vue';
   import AirspaceConsole from './components/AirspaceConsole.vue';
   import AirspaceDetail from './components/AirspaceDetail.vue';
+  import { createScenarioSnapshot } from './common/analysis/scenario.js';
+  import ScenarioCompare from './components/ScenarioCompare.vue';
+  import PlanCardModal from './components/PlanCardModal.vue';
 
   const canvasHost = ref(null);
   const seed = ref(DEFAULT_CITY_OPTIONS.seed);
@@ -163,6 +188,12 @@
     noFly: true,
     demand: true,
   });
+
+  // 方案 A/B：只在点击保存时固化快照，后续调参重规划不会覆盖已存方案
+  const scenarioA = shallowRef(null);
+  const scenarioB = shallowRef(null);
+  const compareOpen = ref(false);
+  const planCardOpen = ref(false);
 
   // 低空拾取：悬停提示 + 选中详情
   const airspaceHover = ref('');
@@ -224,7 +255,23 @@
 
   // 本页没有侧边栏导航，用一个固定的返回入口回首页
   const router = useRouter();
+  const route = useRoute();
   const goHome = () => router.push('/home');
+
+  /**
+   * 分享链接只带种子与低空参数，不带规划结果：
+   * 结果由同一份确定性管线重算，链接短，且城市与参数天然一致。
+   */
+  const shareUrl = computed(() => {
+    const query = {
+      seed: String(seed.value),
+      mode: 'airspace',
+      agl: String(airspaceOptions.layerAGL),
+      stations: String(airspaceOptions.stationCount),
+      demand: String(airspaceOptions.demandCount),
+    };
+    return `${window.location.origin}${router.resolve({ path: route.path, query }).href}`;
+  });
 
   // 生成统计与渲染统计分开存：前者来自数据层，后者来自 renderer.info
   const stats = ref({
@@ -608,6 +655,48 @@
     } else {
       stopDroneSimulation();
     }
+  }
+
+  /** 保存当前网络为 A / B；允许跨种子保存，对比时由 scenario 层给强警告 */
+  function saveScenario(slot) {
+    if (!airspaceNetwork.value) return;
+    const snapshot = createScenarioSnapshot(airspaceNetwork.value, {
+      label: slot === 'a' ? '方案 A' : '方案 B',
+      seed: seed.value,
+    });
+    if (!snapshot) return;
+    if (slot === 'a') scenarioA.value = snapshot;
+    else scenarioB.value = snapshot;
+  }
+
+  function clearScenario(slot) {
+    if (slot === 'a') scenarioA.value = null;
+    else scenarioB.value = null;
+  }
+
+  function openPlanCard() {
+    if (airspaceNetwork.value) planCardOpen.value = true;
+  }
+
+  /**
+   * 从分享链接恢复种子与低空参数
+   * 只接受白名单里的值：URL 是外部输入，不能拿它当任意配置源。
+   * @returns {boolean} 是否需要在首屏生成后自动进入低空模式
+   */
+  function applyShareQuery() {
+    const sharedSeed = Number(route.query.seed);
+    if (Number.isInteger(sharedSeed) && sharedSeed > 0) seed.value = sharedSeed;
+
+    const agl = Number(route.query.agl);
+    if ([60, 90, 120].includes(agl)) airspaceOptions.layerAGL = agl;
+
+    const stations = Number(route.query.stations);
+    if ([2, 3, 4].includes(stations)) airspaceOptions.stationCount = stations;
+
+    const demand = Number(route.query.demand);
+    if ([16, 24, 32].includes(demand)) airspaceOptions.demandCount = demand;
+
+    return route.query.mode === 'airspace';
   }
 
   /** 鼠标位置 → NDC → 低空拾取 */
@@ -1055,7 +1144,15 @@
       return;
     }
 
+    // 分享链接在首屏生成前应用，避免先生成默认城市再重新生成一份
+    const enterAirspaceAfterGenerate = applyShareQuery();
+
     await generate();
+
+    // mode=airspace 的链接要等城市就绪后再进低空模式（网络依赖城市数据）
+    if (enterAirspaceAfterGenerate && !errorMessage.value) {
+      enterAirspaceMode();
+    }
   });
 
   onUnmounted(() => {

@@ -33,6 +33,65 @@
       <span><i class="nofly"></i>禁飞区</span>
     </div>
 
+    <!-- 方案槽：A/B 各存一份快照，后续调参不会覆盖已存方案 -->
+    <div class="scenarios">
+      <span class="scenario-title">方案</span>
+
+      <div class="slot" :class="{ filled: scenarioA }">
+        <b>A</b>
+        <template v-if="scenarioA">
+          <span class="slot-desc" :title="slotTitle(scenarioA)">{{ describeScenario(scenarioA) }}</span>
+          <span class="slot-rate">{{ percent(scenarioA.metrics.coverage) }}</span>
+          <button type="button" class="slot-clear" title="清空方案 A" @click="emit('clear-scenario', 'a')">
+            ×
+          </button>
+        </template>
+        <button
+          v-else
+          type="button"
+          class="slot-save"
+          :disabled="!network"
+          @click="emit('save-scenario', 'a')"
+        >
+          保存当前
+        </button>
+      </div>
+
+      <div class="slot" :class="{ filled: scenarioB }">
+        <b>B</b>
+        <template v-if="scenarioB">
+          <span class="slot-desc" :title="slotTitle(scenarioB)">{{ describeScenario(scenarioB) }}</span>
+          <span class="slot-rate">{{ percent(scenarioB.metrics.coverage) }}</span>
+          <button type="button" class="slot-clear" title="清空方案 B" @click="emit('clear-scenario', 'b')">
+            ×
+          </button>
+        </template>
+        <button
+          v-else
+          type="button"
+          class="slot-save"
+          :disabled="!network"
+          @click="emit('save-scenario', 'b')"
+        >
+          保存当前
+        </button>
+      </div>
+
+      <div class="scenario-actions">
+        <button
+          type="button"
+          :disabled="!scenarioA || !scenarioB"
+          @click="emit('compare')"
+        >
+          对比 A/B
+        </button>
+        <button type="button" :disabled="!network" @click="emit('export-card')">导出方案卡</button>
+        <button type="button" :disabled="!shareUrl" @click="copyLink">
+          {{ copyState || '复制链接' }}
+        </button>
+      </div>
+    </div>
+
     <div class="controls">
       <label>
         <span>起降点</span>
@@ -134,7 +193,8 @@
 </template>
 
 <script setup>
-  import { computed } from 'vue';
+  import { computed, ref, onBeforeUnmount } from 'vue';
+  import { describeScenario } from '../common/analysis/scenario.js';
 
   const props = defineProps({
     visible: { type: Boolean, default: false },
@@ -143,6 +203,9 @@
     simulating: { type: Boolean, default: true },
     layers: { type: Object, required: true },
     planning: { type: Boolean, default: false },
+    scenarioA: { type: Object, default: null },
+    scenarioB: { type: Object, default: null },
+    shareUrl: { type: String, default: '' },
   });
 
   const emit = defineEmits([
@@ -153,6 +216,10 @@
     'toggle-layer',
     'replan',
     'locate-issue',
+    'save-scenario',
+    'clear-scenario',
+    'compare',
+    'export-card',
   ]);
 
   const LAYER_LABELS = {
@@ -183,6 +250,34 @@
   function setOption(key, value) {
     emit('update-option', key, value);
   }
+
+  /** 方案槽悬停详情：摘要只放最关键的几项，避免 title 过长 */
+  function slotTitle(snapshot) {
+    const metrics = snapshot.metrics;
+    return `平均 ${minutes(metrics.avgMinutes)} · P90 ${minutes(
+      metrics.p90Minutes
+    )} · 冲突 ${metrics.conflictCount} · 通过率 ${percent(metrics.passedRate)}`;
+  }
+
+  // 剪贴板失败不弹错误框：按钮自己显示结果，避免打断规划流程
+  const copyState = ref('');
+  let copyTimer = null;
+
+  async function copyLink() {
+    if (!props.shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(props.shareUrl);
+      copyState.value = '已复制';
+    } catch {
+      copyState.value = '复制失败';
+    }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyState.value = '';
+    }, 1600);
+  }
+
+  onBeforeUnmount(() => clearTimeout(copyTimer));
 
   const percent = (value) => `${Math.round((value || 0) * 100)}%`;
   const minutes = (value) => `${(value || 0).toFixed(1)} min`;
@@ -440,6 +535,126 @@
         border-color: rgba(73, 215, 255, 0.6);
         background: rgba(73, 215, 255, 0.14);
         color: #bdeeff;
+      }
+    }
+  }
+
+  .scenarios {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+
+    > .scenario-title {
+      color: #7f95a5;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+  }
+
+  .slot {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 118px;
+    padding: 2px 6px 2px 6px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.02);
+
+    > b {
+      display: flex;
+      flex: 0 0 auto;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #9fb0bf;
+      font-size: 9px;
+    }
+
+    &.filled {
+      border-style: solid;
+      border-color: rgba(73, 215, 255, 0.34);
+      background: rgba(73, 215, 255, 0.08);
+
+      > b {
+        background: rgba(73, 215, 255, 0.22);
+        color: #bdeeff;
+      }
+    }
+  }
+
+  .slot-desc {
+    color: #cfdae4;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .slot-rate {
+    color: #5ee2a0;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .slot-clear {
+    margin-left: 1px;
+    border: none;
+    background: transparent;
+    color: #6f8798;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+      color: #ff8f8f;
+    }
+  }
+
+  .slot-save {
+    padding: 1px 3px;
+    border: none;
+    background: transparent;
+    color: #6f8798;
+    font-size: 10px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      color: #bdeeff;
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+  }
+
+  .scenario-actions {
+    display: flex;
+    gap: 5px;
+    margin-left: auto;
+
+    button {
+      padding: 3px 9px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 6px;
+      background: transparent;
+      color: #9fb0bf;
+      font-size: 10px;
+      cursor: pointer;
+
+      &:hover:not(:disabled) {
+        border-color: rgba(73, 215, 255, 0.45);
+        color: #bdeeff;
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
       }
     }
   }
