@@ -115,7 +115,10 @@ export function createLowAltitudeNetwork(city, options = {}) {
   // 永久净空区只用于建网前过滤需求；事件区不参与过滤。
   // 否则临时禁飞区会把需求点直接抹掉，覆盖率分母变小，事件影响被低估。
   const baseNoFlyZones = createNoFlyZones(city);
-  const incidentZones = config.incidents?.noFlyZones || [];
+  // 限高区只约束不高于 maxAGL 的高度层；飞到上限以上时该区不生效
+  const incidentZones = (config.incidents?.noFlyZones || []).filter(
+    (zone) => zone.maxAGL == null || config.layerAGL <= zone.maxAGL
+  );
 
   const rawDemand = createDemandPoints(city, { maxPoints: config.demandCount });
   const demand = filterDemand(rawDemand, baseNoFlyZones);

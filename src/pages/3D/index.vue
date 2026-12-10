@@ -160,6 +160,7 @@
   import { DroneFleet } from './common/render/DroneFleet.js';
   import {
     createTemporaryNoFlyZone,
+    createTemporaryAltitudeLimit,
     createStationFailureIncident,
     toIncidentOptions,
     diffNetworks,
@@ -722,7 +723,9 @@
     const incident =
       type === 'noFly'
         ? createTemporaryNoFlyZone(before, cityData)
-        : createStationFailureIncident(before);
+        : type === 'altitudeLimit'
+          ? createTemporaryAltitudeLimit(before, cityData)
+          : createStationFailureIncident(before);
     if (!incident) return;
 
     incidentBeforeNetwork = before;

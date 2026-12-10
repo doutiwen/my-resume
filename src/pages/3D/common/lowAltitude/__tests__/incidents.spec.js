@@ -3,6 +3,7 @@ import { createCityDataSource, DEFAULT_CITY_OPTIONS } from '../../data/dataSourc
 import { createLowAltitudeNetwork } from '../network.js';
 import {
   createTemporaryNoFlyZone,
+  createTemporaryAltitudeLimit,
   createStationFailureIncident,
   toIncidentOptions,
   diffNetworks,
@@ -67,8 +68,7 @@ describe('低空事件与整改', () => {
     expect(impact.metricDeltas.coverage).toBeCloseTo(0, 5);
   });
 
-  it('起降点失效能给出加站建议，且建议只保留有改善的候选', () => {
-    const incident = createStationFailureIncident(baseline);
+  it('起降点失效能给出加站建议，且建议只保留有改善的候选', () => {    const incident = createStationFailureIncident(baseline);
     const after = createLowAltitudeNetwork(city, { incidents: toIncidentOptions(incident) });
     const options = {
       stationCount: baseline.options.stationCount,
@@ -90,5 +90,41 @@ describe('低空事件与整改', () => {
         (suggestion.delta.avgMinutes < -0.1 && suggestion.delta.coverage >= -0.005);
       expect(improves).toBe(true);
     }
+  });
+
+  it('临时限高区只约束低层，升到 120m 恢复覆盖', () => {
+    const incident = createTemporaryAltitudeLimit(baseline, city);
+    const low = createLowAltitudeNetwork(city, { incidents: toIncidentOptions(incident) });
+
+    expect(low.noFlyZones.length).toBe(baseline.noFlyZones.length + 1);
+    expect(low.approval.rejectedCount).toBeGreaterThan(baseline.approval.rejectedCount);
+    expect(low.metrics.coverage).toBeLessThan(baseline.metrics.coverage);
+
+    const high = createLowAltitudeNetwork(city, {
+      layerAGL: 120,
+      incidents: toIncidentOptions(incident),
+    });
+    const highBase = createLowAltitudeNetwork(city, { layerAGL: 120 });
+
+    // 超过 maxAGL 后限高区不再进入网络，覆盖率恢复
+    expect(high.noFlyZones.length).toBe(highBase.noFlyZones.length);
+    expect(high.metrics.coverage).toBe(1);
+  });
+
+  it('临时限高区能给出升高度层建议', () => {
+    const incident = createTemporaryAltitudeLimit(baseline, city);
+    const low = createLowAltitudeNetwork(city, { incidents: toIncidentOptions(incident) });
+    const options = {
+      stationCount: baseline.options.stationCount,
+      layerAGL: baseline.options.layerAGL,
+      demandCount: baseline.options.demandCount,
+    };
+
+    const suggestions = suggestRemedies(city, options, incident, low);
+    const heightSuggestion = suggestions.find((item) => item.options.layerAGL === 120);
+
+    expect(heightSuggestion).toBeTruthy();
+    expect(heightSuggestion.delta.rejectedCount).toBeLessThan(0);
+    expect(heightSuggestion.delta.coverage).toBeGreaterThan(0);
   });
 });

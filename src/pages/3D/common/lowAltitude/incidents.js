@@ -9,6 +9,7 @@
  */
 
 const DEFAULT_NFZ_RADIUS = 120;
+const DEFAULT_HEIGHT_LIMIT_AGL = 90;
 
 /** 航路水平投影上按里程取中点 */
 function midpointOfRoute(path) {
@@ -114,10 +115,38 @@ export function createStationFailureIncident(network) {
   };
 }
 
+/**
+ * 临时限高区
+ * 覆盖一个高权重需求点：限高生效时该点无法降落，覆盖率下降；
+ * 升到上限以上后区域失效，覆盖恢复——让"换高度层"成为有效整改。
+ *
+ * 为什么不用航路中点：低层绕行通常比爬升更快，
+ * 只有"限高导致需求不可达"才会让爬升成为真正的收益。
+ */
+export function createTemporaryAltitudeLimit(network, city) {
+  const demands = network?.demand || [];
+  if (!demands.length) return null;
+
+  const target = demands.reduce((best, point) => (point.weight > best.weight ? point : best));
+
+  return {
+    id: 'incident-altitude',
+    type: 'altitudeLimit',
+    name: `临时限高区（≤${DEFAULT_HEIGHT_LIMIT_AGL}m）`,
+    x: target.x,
+    z: target.z,
+    groundY: target.groundY ?? city.terrain.sampleHeight(target.x, target.z),
+    radius: 80,
+    maxAGL: DEFAULT_HEIGHT_LIMIT_AGL,
+    demandId: target.id,
+    reason: `应急演练：0–${DEFAULT_HEIGHT_LIMIT_AGL}m 临时限高，影响 ${target.id}`,
+  };
+}
+
 /** 事件 → createLowAltitudeNetwork 的 incidents 入参 */
 export function toIncidentOptions(incident) {
   if (!incident) return null;
-  if (incident.type === 'noFly') {
+  if (incident.type === 'noFly' || incident.type === 'altitudeLimit') {
     return { noFlyZones: [incident], failedStationIds: [] };
   }
   if (incident.type === 'stationFailure') {

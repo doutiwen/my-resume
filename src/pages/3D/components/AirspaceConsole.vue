@@ -31,6 +31,15 @@
         <button type="button" class="incident-btn" @click="emit('inject-incident', 'noFly')">
           临时禁飞区
         </button>
+        <button
+          type="button"
+          class="incident-btn"
+          :disabled="options.layerAGL >= 120"
+          :title="options.layerAGL >= 120 ? '已在最高高度层，无法通过爬升解除限高' : ''"
+          @click="emit('inject-incident', 'altitudeLimit')"
+        >
+          临时限高区
+        </button>
         <button type="button" class="incident-btn" @click="emit('inject-incident', 'stationFailure')">
           起降点失效
         </button>
@@ -68,7 +77,15 @@
 
         <div v-for="(remedy, index) in remedies || []" :key="index" class="remedy">
           <span class="remedy-label">{{ remedy.label }}</span>
-          <span class="remedy-gain">{{ remedyGain(remedy) }}</span>
+          <span class="remedy-gain">
+            <i
+              v-for="(part, partIndex) in remedyGainParts(remedy)"
+              :key="partIndex"
+              :class="part.tone"
+            >
+              {{ part.text }}
+            </i>
+          </span>
           <button type="button" class="remedy-apply" @click="emit('apply-remedy', remedy)">
             应用整改
           </button>
@@ -347,6 +364,9 @@
     const incident = props.incident;
     if (!incident) return '';
     if (incident.type === 'noFly') return `临时禁飞区 · 半径 ${incident.radius}m`;
+    if (incident.type === 'altitudeLimit') {
+      return `临时限高区 · ≤${incident.maxAGL}m · 半径 ${incident.radius}m`;
+    }
     return `起降点失效 · ${incident.stationName}（${incident.routeCount} 条航路）`;
   });
 
@@ -372,21 +392,34 @@
     return parts;
   });
 
-  function remedyGain(remedy) {
+  /** 整改收益拆成带方向的片段：覆盖率上升是好事，时效变慢必须标红 */
+  function remedyGainParts(remedy) {
     const parts = [];
     if (remedy.delta.rejectedCount) {
-      parts.push(`驳回 ${signedCount(remedy.delta.rejectedCount)}`);
+      parts.push({
+        text: `驳回 ${signedCount(remedy.delta.rejectedCount)}`,
+        tone: remedy.delta.rejectedCount < 0 ? 'good' : 'bad',
+      });
     }
     if (Math.abs(remedy.delta.coverage) >= 0.005) {
-      parts.push(`覆盖率 ${signedPercentPoints(remedy.delta.coverage)}`);
+      parts.push({
+        text: `覆盖率 ${signedPercentPoints(remedy.delta.coverage)}`,
+        tone: remedy.delta.coverage > 0 ? 'good' : 'bad',
+      });
     }
     if (Math.abs(remedy.delta.avgMinutes) >= 0.05) {
-      parts.push(`平均 ${signedMinutes(remedy.delta.avgMinutes)}`);
+      parts.push({
+        text: `平均 ${signedMinutes(remedy.delta.avgMinutes)}`,
+        tone: remedy.delta.avgMinutes < 0 ? 'good' : 'bad',
+      });
     }
     if (Math.abs(remedy.delta.p90Minutes) >= 0.05) {
-      parts.push(`P90 ${signedMinutes(remedy.delta.p90Minutes)}`);
+      parts.push({
+        text: `P90 ${signedMinutes(remedy.delta.p90Minutes)}`,
+        tone: remedy.delta.p90Minutes < 0 ? 'good' : 'bad',
+      });
     }
-    return parts.join(' · ') || '指标持平';
+    return parts.length ? parts : [{ text: '指标持平', tone: 'flat' }];
   }
 
   /** 没有建议时说清楚是"无需整改"还是"参数无解" */
@@ -603,10 +636,15 @@
     font-size: 10px;
     cursor: pointer;
 
-    &:hover {
+    &:hover:not(:disabled) {
       border-color: rgba(255, 200, 87, 0.6);
       background: rgba(255, 200, 87, 0.08);
       color: #ffd27a;
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
     }
   }
 
@@ -687,6 +725,23 @@
     .remedy-gain {
       color: #5ee2a0;
       font-variant-numeric: tabular-nums;
+
+      i {
+        margin-right: 6px;
+        font-style: normal;
+
+        &.good {
+          color: #5ee2a0;
+        }
+
+        &.bad {
+          color: #ff8f8f;
+        }
+
+        &.flat {
+          color: #7f95a5;
+        }
+      }
     }
 
     .remedy-apply {
