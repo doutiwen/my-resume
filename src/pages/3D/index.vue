@@ -10,8 +10,19 @@
       ref="canvasHost"
       class="canvas-host"
       @pointerdown="handlePointerDown"
+      @pointermove="handlePointerMove"
+      @pointerleave="handlePointerLeave"
       @click="handleCanvasClick"
     ></div>
+
+    <!-- 低空拾取提示：跟随鼠标，不拦截事件 -->
+    <div
+      v-if="airspaceMode && airspaceHover"
+      class="airspace-tooltip"
+      :style="{ left: `${airspaceHoverPosition.x}px`, top: `${airspaceHoverPosition.y}px` }"
+    >
+      {{ airspaceHover }}
+    </div>
 
     <ControlPanel
       v-model:seed="seed"
@@ -29,6 +40,7 @@
     />
 
     <StatsHud
+      v-if="!airspaceMode"
       :stats="stats"
       :land-use-rows="landUseRows"
       :notes="notes"
@@ -36,7 +48,7 @@
     />
 
     <!-- 建筑拾取信息卡：只展示生成层已有的字段，不现算 -->
-    <div v-if="picked" class="building-card">
+    <div v-if="picked && !airspaceMode" class="building-card">
       <button type="button" class="card-close" @click="picked = null">×</button>
       <div class="card-title">
         建筑 {{ picked.id.replace('building-', '#') }}
@@ -57,6 +69,30 @@
       <div class="card-row"><span>立面</span><b>{{ picked.facade }}</b></div>
     </div>
 
+    <AirspaceConsole
+      :visible="airspaceMode"
+      :network="airspaceNetwork"
+      :options="airspaceOptions"
+      :simulating="airspaceSimulating"
+      :layers="airspaceLayers"
+      :planning="airspacePlanning"
+      @enter="enterAirspaceMode"
+      @exit="exitAirspaceMode"
+      @update-option="setAirspaceOption"
+      @toggle-simulation="toggleAirspaceSimulation"
+      @toggle-layer="toggleAirspaceLayer"
+      @replan="rebuildAirspaceNetwork"
+      @locate-issue="locateAirspaceIssue"
+    />
+
+    <AirspaceDetail
+      v-if="airspaceMode && airspaceSelection"
+      :selection="airspaceSelection"
+      :network="airspaceNetwork"
+      @close="clearAirspaceSelection"
+      @locate="locateAirspaceSelection"
+    />
+
     <div v-if="generating" class="loading-mask">生成中…</div>
     <div v-if="errorMessage" class="error-mask">{{ errorMessage }}</div>
 
@@ -66,7 +102,7 @@
 </template>
 
 <script setup name="3D">
-  import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+  import { ref, shallowRef, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
   import { Raycaster, Vector2 } from 'three/webgpu';
   import { Scene3D } from './common/classes/Scene3D.js';
   import { DEFAULT_CITY_OPTIONS } from './common/data/dataSource.js';
@@ -76,6 +112,10 @@
     LAND_USE_META,
     LAND_USE_ORDER,
   } from './common/generator/landUse.js';
+  import {
+    createLowAltitudeNetwork,
+    DEFAULT_LOW_ALTITUDE_OPTIONS,
+  } from './common/lowAltitude/network.js';
   import { TerrainMesh } from './common/render/TerrainMesh.js';
   import { WaterSurface } from './common/render/WaterSurface.js';
   import { WaterReflection } from './common/render/WaterReflection.js';
@@ -86,8 +126,12 @@
   import { TreeMesh } from './common/render/TreeMesh.js';
   import { StreetLightMesh } from './common/render/StreetLightMesh.js';
   import { BridgeMesh } from './common/render/BridgeMesh.js';
+  import { AirspaceOverlay } from './common/render/AirspaceOverlay.js';
+  import { DroneFleet } from './common/render/DroneFleet.js';
   import ControlPanel from './components/ControlPanel.vue';
   import StatsHud from './components/StatsHud.vue';
+  import AirspaceConsole from './components/AirspaceConsole.vue';
+  import AirspaceDetail from './components/AirspaceDetail.vue';
 
   const canvasHost = ref(null);
   const seed = ref(DEFAULT_CITY_OPTIONS.seed);
@@ -99,6 +143,46 @@
   const hour = ref(15);
   const waterAnimated = ref(true);
   const waterReflectionEnabled = ref(true);
+
+  // ---- 低空规划模式 ----
+  // 城市浏览 / 低空网络是两种工作模式：低空模式下隐藏城市统计，显示航路与审批
+  const airspaceMode = ref(false);
+  const airspacePlanning = ref(false);
+  const airspaceSimulating = ref(true);
+  // 网络数据较大，不做深层响应式；面板只读顶层字段
+  const airspaceNetwork = shallowRef(null);
+  const airspaceOptions = reactive({
+    stationCount: DEFAULT_LOW_ALTITUDE_OPTIONS.stationCount,
+    layerAGL: DEFAULT_LOW_ALTITUDE_OPTIONS.layerAGL,
+    demandCount: DEFAULT_LOW_ALTITUDE_OPTIONS.demandCount,
+  });
+  const airspaceLayers = reactive({
+    routes: true,
+    stations: true,
+    drones: true,
+    noFly: true,
+    demand: true,
+  });
+
+  // 低空拾取：悬停提示 + 选中详情
+  const airspaceHover = ref('');
+  const airspaceHoverPosition = reactive({ x: 0, y: 0 });
+  const airspaceSelection = ref(null);
+  let airspaceHoveredPick = null;
+  let airspaceSelectedPick = null;
+  let lastAirspaceHoverAt = 0;
+
+  // 低空模式的独立机位：比城市总览更低，能看清航路与起降点
+  const AIRSPACE_CAMERA = {
+    position: [580, 420, 700],
+    target: [0, 70, 0],
+  };
+
+  let cityData = null;
+  let airspaceOverlay = null;
+  let droneFleet = null;
+  let droneHandle = null;
+  let droneLastFrame = 0;
 
   // 图层可见性。用户开关与距离 LOD 共同决定最终 visible
   const layers = reactive([
@@ -353,18 +437,387 @@
     scene3D.moveCamera(preset);
   }
 
+  // ---- 低空规划模式 ----
+
+  /** 应用低空图层开关 */
+  function applyAirspaceLayers() {
+    if (airspaceOverlay) {
+      airspaceOverlay.setLayer('routes', airspaceLayers.routes);
+      airspaceOverlay.setLayer('stations', airspaceLayers.stations);
+      airspaceOverlay.setLayer('demand', airspaceLayers.demand);
+      airspaceOverlay.setLayer('noFly', airspaceLayers.noFly);
+    }
+    if (droneFleet) droneFleet.setVisible(airspaceLayers.drones);
+    scene3D?.invalidate();
+  }
+
+  /** 停止无人机仿真；没有水面动画与入场动画时回到静止停帧 */
+  function stopDroneSimulation() {
+    if (droneHandle) cancelAnimationFrame(droneHandle);
+    droneHandle = null;
+
+    if (!waterAnimated.value && !buildingIntroActive && !introHandle) {
+      scene3D?.setContinuous(false);
+    }
+  }
+
+  /** 启动无人机仿真 */
+  function startDroneSimulation() {
+    if (droneHandle || !droneFleet || !scene3D) return;
+    scene3D.setContinuous(true);
+    droneLastFrame = performance.now();
+
+    const tick = (now) => {
+      const delta = Math.min(0.1, (now - droneLastFrame) / 1000);
+      droneLastFrame = now;
+      droneFleet?.advance(delta);
+      scene3D?.invalidate();
+      droneHandle = requestAnimationFrame(tick);
+    };
+
+    droneHandle = requestAnimationFrame(tick);
+  }
+
+  /** 释放低空覆盖物与机队 */
+  function disposeAirspace() {
+    clearAirspaceSelection();
+    stopDroneSimulation();
+
+    if (airspaceOverlay) {
+      scene3D?.scene.remove(airspaceOverlay.object3d);
+      airspaceOverlay.dispose();
+      airspaceOverlay = null;
+    }
+    if (droneFleet) {
+      scene3D?.scene.remove(droneFleet.object3d);
+      droneFleet.dispose();
+      droneFleet = null;
+    }
+
+    airspaceNetwork.value = null;
+  }
+
+  /** 重新计算并重建低空网络 */
+  async function rebuildAirspaceNetwork() {
+    if (!scene3D || !cityData || airspacePlanning.value) return;
+
+    airspacePlanning.value = true;
+    clearAirspaceSelection();
+    // 让「规划中」先画出来，再做同步计算
+    await nextTick();
+
+    try {
+      stopDroneSimulation();
+      if (airspaceOverlay) {
+        scene3D.scene.remove(airspaceOverlay.object3d);
+        airspaceOverlay.dispose();
+        airspaceOverlay = null;
+      }
+      if (droneFleet) {
+        scene3D.scene.remove(droneFleet.object3d);
+        droneFleet.dispose();
+        droneFleet = null;
+      }
+
+      const network = createLowAltitudeNetwork(cityData, {
+        stationCount: airspaceOptions.stationCount,
+        layerAGL: airspaceOptions.layerAGL,
+        demandCount: airspaceOptions.demandCount,
+      });
+      airspaceNetwork.value = network;
+
+      airspaceOverlay = new AirspaceOverlay();
+      scene3D.scene.add(airspaceOverlay.build(network));
+      airspaceOverlay.object3d.visible = airspaceMode.value;
+
+      droneFleet = new DroneFleet();
+      scene3D.scene.add(droneFleet.build(network));
+      droneFleet.object3d.visible = airspaceMode.value;
+
+      applyAirspaceLayers();
+      if (airspaceMode.value && airspaceSimulating.value) startDroneSimulation();
+      scene3D.invalidate();
+    } catch (error) {
+      console.error('[3D] 低空网络规划失败:', error);
+      errorMessage.value = `低空规划失败：${error?.message || error}`;
+    } finally {
+      airspacePlanning.value = false;
+    }
+  }
+
+  function enterAirspaceMode() {
+    if (!scene3D || !cityData) return;
+
+    airspaceMode.value = true;
+    picked.value = null;
+    scene3D.moveCamera(AIRSPACE_CAMERA);
+
+    if (airspaceOverlay) airspaceOverlay.object3d.visible = true;
+    if (droneFleet) droneFleet.object3d.visible = airspaceLayers.drones;
+
+    if (airspaceNetwork.value) {
+      applyAirspaceLayers();
+      if (airspaceSimulating.value) startDroneSimulation();
+    } else {
+      rebuildAirspaceNetwork();
+    }
+
+    scene3D.invalidate();
+  }
+
+  function exitAirspaceMode() {
+    airspaceMode.value = false;
+    clearAirspaceSelection();
+    stopDroneSimulation();
+
+    if (airspaceOverlay) airspaceOverlay.object3d.visible = false;
+    if (droneFleet) droneFleet.object3d.visible = false;
+
+    applyVisibility();
+    scene3D?.invalidate();
+  }
+
+  function setAirspaceOption(key, value) {
+    if (!(key in airspaceOptions) || airspaceOptions[key] === value) return;
+    airspaceOptions[key] = value;
+    rebuildAirspaceNetwork();
+  }
+
+  function toggleAirspaceLayer(key) {
+    if (!(key in airspaceLayers)) return;
+    airspaceLayers[key] = !airspaceLayers[key];
+
+    // 隐藏对应图层时，同步收起正在查看的详情
+    const typeByLayer = {
+      routes: 'route',
+      stations: 'station',
+      demand: 'demand',
+      noFly: 'noFly',
+    };
+    if (!airspaceLayers[key] && airspaceSelection.value?.type === typeByLayer[key]) {
+      clearAirspaceSelection();
+    }
+
+    applyAirspaceLayers();
+  }
+
+  function toggleAirspaceSimulation() {
+    airspaceSimulating.value = !airspaceSimulating.value;
+    if (airspaceSimulating.value) {
+      if (airspaceMode.value) startDroneSimulation();
+    } else {
+      stopDroneSimulation();
+    }
+  }
+
+  /** 鼠标位置 → NDC → 低空拾取 */
+  function pickAirspaceAt(event) {
+    if (!airspaceOverlay || !scene3D || !canvasHost.value) return null;
+
+    const rect = canvasHost.value.getBoundingClientRect();
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, scene3D.camera);
+    return airspaceOverlay.raycast(raycaster);
+  }
+
+  function airspaceStatusLabel(status) {
+    return { approved: '通过', warning: '告警', rejected: '驳回' }[status] || '—';
+  }
+
+  function formatAirspacePick(pick) {
+    const item = pick.item;
+    if (pick.type === 'route') {
+      const duration = Number.isFinite(item.durationSeconds)
+        ? `${(item.durationSeconds / 60).toFixed(1)} min`
+        : '无法生成';
+      return `航路 ${item.id} · ${airspaceStatusLabel(item.status)} · ${Math.round(
+        item.length
+      )}m · ${duration}`;
+    }
+    if (pick.type === 'station') {
+      return `起降点 ${item.id} · ${item.type === 'roof' ? '屋顶' : '地面'} · 坪面 ${item.padY.toFixed(0)}m`;
+    }
+    if (pick.type === 'demand') {
+      return `需求点 ${item.id} · ${LAND_USE_META[item.landUse]?.name || item.landUse} · ${Math.round(
+        item.area
+      )}㎡`;
+    }
+    if (pick.type === 'noFly') {
+      return `禁飞区 ${item.name} · 半径 ${item.radius}m`;
+    }
+    return '';
+  }
+
+  /** 悬停优先，其次选中；两者都没有就清空高亮 */
+  function refreshAirspaceHighlight() {
+    airspaceOverlay?.highlight(airspaceHoveredPick || airspaceSelectedPick);
+  }
+
+  function handlePointerMove(event) {
+    if (!airspaceMode.value || !airspaceOverlay || !scene3D) return;
+    // 拖动镜头期间不做拾取
+    if (event.buttons !== 0) return;
+
+    const now = performance.now();
+    if (now - lastAirspaceHoverAt < 45) return;
+    lastAirspaceHoverAt = now;
+
+    const pick = pickAirspaceAt(event);
+    airspaceHoveredPick = pick;
+    airspaceHover.value = pick ? formatAirspacePick(pick) : '';
+    airspaceHoverPosition.x = event.clientX;
+    airspaceHoverPosition.y = event.clientY;
+
+    if (canvasHost.value) canvasHost.value.style.cursor = pick ? 'pointer' : '';
+    refreshAirspaceHighlight();
+  }
+
+  function handlePointerLeave() {
+    airspaceHoveredPick = null;
+    airspaceHover.value = '';
+    if (canvasHost.value) canvasHost.value.style.cursor = '';
+    refreshAirspaceHighlight();
+  }
+
+  function clearAirspaceSelection() {
+    airspaceSelectedPick = null;
+    airspaceHoveredPick = null;
+    airspaceSelection.value = null;
+    airspaceHover.value = '';
+    if (canvasHost.value) canvasHost.value.style.cursor = '';
+    airspaceOverlay?.clearHighlight();
+  }
+
+  /** 把镜头推到某个航路 / 起降点 / 需求点 / 禁飞区 */
+  function frameAirspaceTarget(type, item) {
+    if (!scene3D || !item) return;
+
+    let centerX = 0;
+    let centerY = 0;
+    let centerZ = 0;
+    let radius = 200;
+
+    if (type === 'route' && item.path?.length) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+
+      for (const point of item.path) {
+        minX = Math.min(minX, point.x);
+        maxX = Math.max(maxX, point.x);
+        minY = Math.min(minY, point.y);
+        maxY = Math.max(maxY, point.y);
+        minZ = Math.min(minZ, point.z);
+        maxZ = Math.max(maxZ, point.z);
+      }
+
+      centerX = (minX + maxX) / 2;
+      centerY = (minY + maxY) / 2;
+      centerZ = (minZ + maxZ) / 2;
+      radius = Math.max(140, Math.hypot(maxX - minX, maxZ - minZ) * 0.55);
+    } else if (type === 'demand') {
+      centerX = item.x;
+      centerY = item.groundY + 30;
+      centerZ = item.z;
+      radius = 160;
+    } else if (type === 'station') {
+      centerX = item.x;
+      centerY = item.padY;
+      centerZ = item.z;
+      radius = 180;
+    } else if (type === 'noFly') {
+      centerX = item.x;
+      centerY = (item.groundY ?? 0) + 80;
+      centerZ = item.z;
+      radius = item.radius * 1.8;
+    } else {
+      return;
+    }
+
+    const distance = radius * 1.4;
+    scene3D.moveCamera({
+      position: [centerX + distance, centerY + distance * 0.65, centerZ + distance],
+      target: [centerX, centerY, centerZ],
+      duration: 850,
+    });
+  }
+
+  function frameAirspacePick(pick) {
+    if (!pick) return;
+    // 被驳回且没有路径的航路，镜头对准它的需求点
+    if (pick.type === 'route' && !pick.item.path) {
+      const point = airspaceNetwork.value?.demand.find(
+        (demand) => demand.id === pick.item.demandId
+      );
+      if (point) frameAirspaceTarget('demand', point);
+      return;
+    }
+    frameAirspaceTarget(pick.type, pick.item);
+  }
+
+  function locateAirspaceSelection() {
+    frameAirspacePick(airspaceSelectedPick);
+  }
+
+  /** 点击审批问题：选中相关航路并飞过去 */
+  function locateAirspaceIssue(issue) {
+    const network = airspaceNetwork.value;
+    if (!network) return;
+
+    const routeId = issue.routeIds?.[0] || issue.routeId;
+    if (!routeId) return;
+
+    const route = network.routes.find((item) => item.id === routeId);
+    if (!route) return;
+
+    const pick = route.path
+      ? { type: 'route', item: route }
+      : {
+          type: 'demand',
+          item: network.demand.find((demand) => demand.id === route.demandId),
+        };
+    if (!pick.item) return;
+
+    airspaceSelectedPick = pick;
+    airspaceSelection.value = pick;
+    refreshAirspaceHighlight();
+    frameAirspacePick(pick);
+  }
+
   function handlePointerDown(event) {
     pointerDownX = event.clientX;
     pointerDownY = event.clientY;
+
+    // 开始拖动时收起悬停高亮，避免拖镜头时残留一个亮条
+    if (airspaceMode.value) {
+      airspaceHoveredPick = null;
+      airspaceHover.value = '';
+      refreshAirspaceHighlight();
+    }
   }
 
   /**
-   * 点击拾取建筑
-   * 必须排除"拖动后松手"：否则每次旋转镜头都会弹出一栋楼
+   * 点击拾取
+   * 城市模式打建筑；低空模式打航路 / 起降点 / 需求点 / 禁飞区。
+   * 拖动超过 5px 视为旋转镜头，不触发选择。
    */
   function handleCanvasClick(event) {
-    if (!scene3D || !buildingMesh) return;
+    if (!scene3D) return;
     if (Math.hypot(event.clientX - pointerDownX, event.clientY - pointerDownY) > 5) return;
+
+    if (airspaceMode.value) {
+      const pick = pickAirspaceAt(event);
+      airspaceSelectedPick = pick;
+      airspaceSelection.value = pick;
+      refreshAirspaceHighlight();
+      return;
+    }
+
+    if (!buildingMesh) return;
     if (layers.find((item) => item.key === 'buildings')?.visible === false) return;
 
     const host = canvasHost.value;
@@ -464,6 +917,8 @@
 
     // 上一次入场动画可能还在跑，先停掉再换城
     stopBuildingIntro();
+    // 城市数据要换了，旧的低空网络与机队必须先释放
+    disposeAirspace();
     generating.value = true;
     // 让出一帧，让「生成中」提示先画出来
     await nextTick();
@@ -473,6 +928,7 @@
       picked.value = null;
 
       const city = await generateCity({ seed: seed.value, tileId: 'tile-0' });
+      cityData = city;
       lotLandUse = new Map(city.lots.map((lot) => [lot.id, lot.landUse]));
 
       terrainMesh = new TerrainMesh();
@@ -544,6 +1000,8 @@
 
       applyVisibility();
       startBuildingIntro();
+      // 低空模式下换城后要重建网络；城市模式下按需在进入时再算
+      if (airspaceMode.value) await rebuildAirspaceNetwork();
       scene3D.invalidate();
       // 等渲染帧结束后再取 renderer.info
       requestAnimationFrame(refreshRenderStats);
@@ -604,6 +1062,7 @@
     // 先停动画与内容，再释放反射、场景壳与 Worker
     stopBuildingIntro();
     stopWaterAnimation();
+    disposeAirspace();
     removeReflectionHook?.();
     removeReflectionHook = null;
     waterReflection?.dispose();
@@ -638,6 +1097,24 @@
       width: 100%;
       height: 100%;
     }
+  }
+
+  .airspace-tooltip {
+    position: fixed;
+    z-index: 30;
+    max-width: 70vw;
+    overflow: hidden;
+    padding: 5px 9px;
+    border: 1px solid rgba(73, 215, 255, 0.28);
+    border-radius: 6px;
+    background: rgba(10, 18, 26, 0.92);
+    color: #d9f4ff;
+    font-size: 11px;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translate(14px, 14px);
   }
 
   .building-card {
