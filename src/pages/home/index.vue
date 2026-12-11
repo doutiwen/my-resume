@@ -3,11 +3,44 @@
     <!-- 3D 画布挂载点 -->
     <div ref="containerRef" class="solar-stage"></div>
 
-    <!-- 顶部标题 -->
-    <header class="solar-header">
-      <h1 class="solar-title">太阳系</h1>
-      <p class="solar-subtitle">SOLAR SYSTEM · 点击行星进入对应页面</p>
+    <!-- 站点页头：身份与入口；目录只列 DEMO，不出现天文学文案 -->
+    <header class="site-header">
+      <div class="site-identity">
+        <div class="site-name-row">
+          <span class="site-name">DTW</span>
+          <span class="site-role">前端工程师</span>
+        </div>
+        <p class="site-tagline">7 个可交互项目 · 点击行星或目录进入</p>
+      </div>
+      <nav class="site-nav">
+        <RouterLink class="site-link" to="/txtResume">简历</RouterLink>
+        <button class="site-link" type="button" @click="toggleDirectory">
+          {{ directoryOpen ? '收起目录' : '项目目录' }}
+        </button>
+      </nav>
     </header>
+
+    <!-- 项目目录：行星色点作为视觉锚点，悬停联动对应行星 -->
+    <nav v-if="directoryOpen" class="project-directory" aria-label="项目目录">
+      <a
+        v-for="project in projectEntries"
+        :key="project.planetId"
+        class="dir-item"
+        :href="project.path"
+        :style="{ '--planet-color': project.color }"
+        @mouseenter="highlightProject(project.planetId)"
+        @mouseleave="clearProjectHighlight"
+        @focus="highlightProject(project.planetId)"
+        @blur="clearProjectHighlight"
+        @click="handleDirectoryClick($event, project)"
+      >
+        <span class="dir-dot"></span>
+        <span class="dir-copy">
+          <span class="dir-title">{{ project.title }}</span>
+          <span class="dir-meta">{{ project.kind }} · {{ project.tags[0] }}</span>
+        </span>
+      </a>
+    </nav>
 
     <!-- 左上控制条：纯 DOM 控件，通过 watch 把值下发给 3D 场景（不直接操作 Three 对象） -->
     <div class="solar-controls">
@@ -31,33 +64,41 @@
     </div>
 
     <!-- hover 信息卡：跟随行星的屏幕投影位置 -->
-    <!-- 数据全部来自 data/planets.js：文案用 description，参数用 real，跳转提示用 page -->
-    <div
-      v-if="hovered && !loading"
-      class="planet-tip"
-      :class="{ 'is-disabled': !hovered.page }"
-      :style="tipStyle"
-    >
-      <div class="tip-head">
-        <span class="tip-name">{{ hovered.name }}</span>
-        <span class="tip-en">{{ hovered.enName }}</span>
-      </div>
-      <p class="tip-desc">{{ hovered.description }}</p>
-      <ul class="tip-meta">
-        <li><span>直径</span>{{ hovered.real.radius }} km</li>
-        <li><span>公转</span>{{ formatPeriod(hovered.real.period) }}</li>
-        <li><span>自转</span>{{ formatRotation(hovered.real.rotation) }}</li>
-        <li><span>卫星</span>{{ hovered.real.moons }} 颗</li>
-      </ul>
-      <div class="tip-page">
-        {{ hovered.page ? `→ ${hovered.page.title} · ${hovered.page.desc}` : '敬请期待' }}
+    <!-- 展示文案来自 data/projects.js；planets.js 只提供 3D 定位与配色 -->
+    <div v-if="hovered && !loading" class="planet-tip-anchor" :style="tipStyle">
+      <div class="planet-tip" :class="{ 'is-disabled': !activeProject, 'is-below': tipBelow }">
+        <template v-if="activeProject">
+          <div class="tip-head">
+            <span class="tip-name">{{ activeProject.title }}</span>
+            <span class="tip-kind">{{ activeProject.kind }}</span>
+          </div>
+          <p class="tip-desc">{{ activeProject.desc }}</p>
+          <div class="tip-tags">
+            <span v-for="tag in activeProject.tags" :key="tag">{{ tag }}</span>
+          </div>
+          <ul class="tip-metrics">
+            <li v-for="metric in activeProject.metrics" :key="metric">{{ metric }}</li>
+          </ul>
+          <div class="tip-page">
+            <span>点击行星进入演示</span>
+            <span class="tip-arrow">→</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="tip-head">
+            <span class="tip-name">未开放</span>
+            <span class="tip-kind">占位</span>
+          </div>
+          <p class="tip-desc">该行星暂未映射项目</p>
+          <div class="tip-page">敬请期待</div>
+        </template>
       </div>
     </div>
 
     <!-- 加载进度：progress 来自贴图预加载的回调（0~1），贴图未齐前不显示 3D 内容 -->
     <div v-if="loading" class="solar-loading">
       <div class="loading-ring"></div>
-      <p>正在构建太阳系 {{ Math.round(progress * 100) }}%</p>
+      <p>正在构建场景 {{ Math.round(progress * 100) }}%</p>
     </div>
 
     <!-- 初始化失败提示：只有连 WebGL2 后端都起不来时才会出现 -->
@@ -78,13 +119,24 @@
   import { useRouter } from 'vue-router';
   import { SolarSystem } from './common/classes/SolarSystem.js';
   import { CONFIG } from './common/config.js';
+  import { PLANETS } from './common/data/planets.js';
+  import { PROJECTS, getProject } from './common/data/projects.js';
   import useTransitionStore from '@/store/transition.js';
+
+  // 目录与行星共用同一份数据：planet 提供 3D 锚点与色点，projects 提供展示文案
+  const projectEntries = PLANETS.filter((planet) => planet.page && PROJECTS[planet.id]).map((planet) => ({
+    ...PROJECTS[planet.id],
+    planetId: planet.id,
+    path: planet.page.path,
+    color: planet.themeColor,
+  }));
 
   // ===== 本页职责与数据流 =====
   // 页面只做 DOM 层：挂载 3D 容器、渲染 UI 与信息卡、把交互转成路由跳转，脏活都在 common/ 里。
   // 1. 下行：滑块/按钮 --watch--> SolarSystem 的 setTimeScale / setPaused / setOrbitsVisible
   // 2. 上行：SolarSystem 每帧回调 onHoverChange / onHoverMove --> 组件响应式状态 --> 模板（信息卡位置）
   // 3. 跳转：点击行星 --> handleSelect --> 3D 放大 + pinia 遮罩 --> 延时 router.push（遮罩在 app.vue 淡出）
+  // 4. 信息卡：planet.id --> projects.js 取项目文案；planets.js 只提供 3D 定位与配色
 
   const router = useRouter();
   const transitionStore = useTransitionStore();
@@ -99,6 +151,8 @@
   const backend = ref('webgpu');
 
   const hovered = ref(null);
+  const activeProject = computed(() => (hovered.value ? getProject(hovered.value.id) : null));
+  const directoryOpen = ref(window.innerWidth > 900);
   const paused = ref(false);
   const speed = ref(CONFIG.timeScale.default);
   const orbitsVisible = ref(true);
@@ -109,28 +163,46 @@
   const tipPosition = reactive({ x: 0, y: 0 });
   let pushTimer = null;
 
-  // 信息卡放在行星侧边，靠近窗口边缘时自动翻转
+  // 信息卡默认贴在行星上方；靠近窗口边缘时翻转，避免出屏
   // 用 transform 而不是 left/top：transform 走合成层，60fps 每帧更新也不会触发重排
+  const TIP_WIDTH = 300;
+  const TIP_GAP = 26;
   const tipStyle = computed(() => {
-    const flipX = tipPosition.x > window.innerWidth - 340;
-    const flipY = tipPosition.y < 190;
-    const offsetX = flipX ? -300 : 26;
-    const offsetY = flipY ? 0 : -140;
-    return { transform: `translate3d(${tipPosition.x + offsetX}px, ${tipPosition.y + offsetY}px, 0)` };
+    const flipX = tipPosition.x > window.innerWidth - TIP_WIDTH - 40;
+    const offsetX = flipX ? -(TIP_WIDTH + TIP_GAP) : TIP_GAP;
+    return { transform: `translate3d(${tipPosition.x + offsetX}px, ${tipPosition.y}px, 0)` };
   });
 
-  // 公转周期：小于 400 天用天，否则折算成年
-  function formatPeriod(days) {
-    if (!days) return '—';
-    return days < 400 ? `${days.toFixed(1)} 天` : `${(days / 365.25).toFixed(2)} 年`;
+  // 行星太靠上时改为向下展开，避免卡片被视口裁掉
+  const tipBelow = computed(() => tipPosition.y < 260);
+
+  // ===== 目录联动 =====
+  // 目录项悬停时直接复用 3D 侧的 hover 状态，行星会放大、公转降速，信息卡也会跟着出现
+  function highlightProject(planetId) {
+    system.value?.setHovered(system.value.getBodyById(planetId));
   }
 
-  // 自转周期：小于 2 天用小时，负值标注逆行
-  function formatRotation(days) {
-    if (!days) return '—';
-    const abs = Math.abs(days);
-    const text = abs < 2 ? `${(abs * 24).toFixed(1)} 小时` : `${abs.toFixed(1)} 天`;
-    return days < 0 ? `${text}（逆行）` : text;
+  function clearProjectHighlight() {
+    system.value?.setHovered(null);
+  }
+
+  function toggleDirectory() {
+    directoryOpen.value = !directoryOpen.value;
+    if (!directoryOpen.value) clearProjectHighlight();
+  }
+
+  function handleDirectoryClick(event, project) {
+    // 保留 Ctrl / Cmd / Shift 点击的新标签页行为
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+
+    const body = system.value?.getBodyById(project.planetId);
+    if (body) {
+      handleSelect(body);
+      return;
+    }
+    // 场景还没初始化完成时直接走路由，避免目录点击无响应
+    router.push(project.path);
   }
 
   function togglePause() {
@@ -212,31 +284,169 @@
     user-select: none;
   }
 
+  // 顶部渐变遮罩：让页头与目录在亮色行星/纹理上仍然可读
+  .solar-page::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 230px;
+    z-index: 9;
+    background: linear-gradient(180deg, rgba(4, 6, 15, 0.88), rgba(4, 6, 15, 0));
+    pointer-events: none;
+  }
+
   .solar-stage {
     position: absolute;
     inset: 0;
   }
 
-  .solar-header {
+  .site-header {
     position: absolute;
     top: 28px;
     left: 36px;
+    right: 36px;
+    z-index: 12;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
     pointer-events: none;
+  }
 
-    .solar-title {
-      font-size: 28px;
-      font-weight: 600;
-      letter-spacing: 8px;
-      color: #f4f8ff;
-      text-shadow: 0 0 18px rgba(120, 180, 255, 0.55);
-    }
+  .site-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
 
-    .solar-subtitle {
-      margin-top: 6px;
-      font-size: 12px;
-      letter-spacing: 2px;
-      color: rgba(180, 205, 240, 0.65);
+  .site-name-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .site-name {
+    font-size: 28px;
+    font-weight: 600;
+    letter-spacing: 6px;
+    color: #f4f8ff;
+    text-shadow: 0 0 18px rgba(120, 180, 255, 0.55);
+  }
+
+  .site-role {
+    font-size: 12px;
+    letter-spacing: 2px;
+    color: rgba(180, 205, 240, 0.7);
+  }
+
+  .site-tagline {
+    font-size: 12px;
+    letter-spacing: 1px;
+    color: rgba(180, 205, 240, 0.55);
+  }
+
+  .site-nav {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    pointer-events: auto;
+  }
+
+  .site-link {
+    padding: 7px 16px;
+    font-family: inherit;
+    font-size: 12px;
+    letter-spacing: 1px;
+    color: rgba(200, 220, 250, 0.8);
+    background: rgba(20, 32, 54, 0.55);
+    border: 1px solid rgba(110, 155, 220, 0.28);
+    border-radius: 18px;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    text-decoration: none;
+    transition: all 0.25s ease;
+
+    &:hover {
+      color: #fff;
+      border-color: rgba(130, 190, 255, 0.65);
+      background: rgba(30, 52, 86, 0.8);
     }
+  }
+
+  .project-directory {
+    position: absolute;
+    top: 104px;
+    left: 36px;
+    z-index: 11;
+    display: flex;
+    gap: 10px;
+    max-width: calc(100% - 72px);
+    padding-bottom: 4px;
+    overflow-x: auto;
+    pointer-events: auto;
+    scrollbar-width: none;
+  }
+
+  .project-directory::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dir-item {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 156px;
+    padding: 10px 12px;
+    background: rgba(10, 18, 32, 0.66);
+    border: 1px solid rgba(110, 155, 220, 0.22);
+    border-radius: 10px;
+    text-decoration: none;
+    backdrop-filter: blur(8px);
+    transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+
+    &:hover,
+    &:focus-visible {
+      border-color: var(--planet-color);
+      background: rgba(16, 28, 48, 0.86);
+      transform: translateY(-2px);
+    }
+  }
+
+  .dir-dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--planet-color);
+    box-shadow: 0 0 10px var(--planet-color);
+  }
+
+  .dir-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .dir-title {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dir-meta {
+    overflow: hidden;
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    color: rgba(170, 200, 235, 0.62);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .solar-controls {
@@ -307,19 +517,29 @@
     }
   }
 
-  .planet-tip {
+  .planet-tip-anchor {
     position: absolute;
     top: 0;
     left: 0;
-    width: 280px;
+    z-index: 10;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .planet-tip {
+    width: 300px;
     padding: 16px 18px;
-    background: rgba(10, 18, 32, 0.82);
+    background: rgba(10, 18, 32, 0.86);
     border: 1px solid rgba(110, 165, 235, 0.35);
     border-radius: 12px;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
     backdrop-filter: blur(10px);
     pointer-events: none;
-    will-change: transform;
+    transform: translateY(calc(-100% - 18px));
+
+    &.is-below {
+      transform: translateY(18px);
+    }
 
     &.is-disabled {
       border-color: rgba(140, 150, 170, 0.35);
@@ -328,48 +548,92 @@
 
     .tip-head {
       display: flex;
-      align-items: baseline;
+      align-items: center;
+      justify-content: space-between;
       gap: 8px;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
 
     .tip-name {
-      font-size: 18px;
+      font-size: 16px;
       font-weight: 600;
       color: #fff;
     }
 
-    .tip-en {
-      font-size: 11px;
+    .tip-kind {
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      font-size: 10px;
       letter-spacing: 1px;
-      color: rgba(150, 185, 230, 0.75);
+      color: rgba(150, 195, 245, 0.85);
+      background: rgba(45, 80, 130, 0.35);
+      border: 1px solid rgba(110, 165, 235, 0.28);
+      border-radius: 10px;
     }
 
     .tip-desc {
       font-size: 12px;
       line-height: 1.7;
-      color: rgba(200, 218, 242, 0.85);
+      color: rgba(200, 218, 242, 0.9);
     }
 
-    .tip-meta {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px 10px;
-      margin: 12px 0 10px;
-      font-size: 12px;
-      color: rgba(210, 226, 248, 0.9);
+    .tip-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
 
-      span {
-        margin-right: 6px;
-        color: rgba(140, 172, 214, 0.75);
-      }
+    .tip-tags span {
+      padding: 2px 8px;
+      font-size: 11px;
+      color: rgba(170, 205, 245, 0.9);
+      background: rgba(35, 62, 100, 0.45);
+      border: 1px solid rgba(100, 150, 215, 0.22);
+      border-radius: 10px;
+    }
+
+    .tip-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+      font-size: 11px;
+      color: rgba(185, 210, 242, 0.85);
+    }
+
+    .tip-metrics li {
+      position: relative;
+      padding-left: 10px;
+    }
+
+    .tip-metrics li::before {
+      content: '';
+      position: absolute;
+      top: 6px;
+      left: 0;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: rgba(127, 192, 255, 0.8);
     }
 
     .tip-page {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 12px;
       padding-top: 10px;
       font-size: 12px;
       color: #7fc0ff;
       border-top: 1px solid rgba(110, 155, 220, 0.22);
+    }
+
+    .tip-arrow {
+      font-size: 14px;
     }
 
     &.is-disabled .tip-page {
@@ -444,6 +708,57 @@
       color: #ffd79a;
       background: rgba(90, 70, 30, 0.6);
       border: 1px solid rgba(230, 190, 120, 0.4);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .solar-page::before {
+      height: 170px;
+    }
+
+    .site-header {
+      top: 18px;
+      left: 20px;
+      right: 20px;
+    }
+
+    .site-name {
+      font-size: 22px;
+      letter-spacing: 4px;
+    }
+
+    .site-tagline {
+      display: none;
+    }
+
+    .site-link {
+      padding: 6px 12px;
+      font-size: 11px;
+    }
+
+    .project-directory {
+      top: 78px;
+      left: 20px;
+      right: 20px;
+      max-width: none;
+    }
+
+    .dir-item {
+      width: 144px;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .site-role {
+      display: none;
+    }
+
+    .site-nav {
+      gap: 6px;
+    }
+
+    .site-link {
+      padding: 6px 10px;
     }
   }
 

@@ -309,6 +309,11 @@ export class SolarSystem {
     this.callbacks.onHoverChange?.(body ? body.data : null);
   }
 
+  /** 按行星 id 取天体实例，供首页目录做悬停联动与点击跳转 */
+  getBodyById(id) {
+    return this.planets.find((planet) => planet.data.id === id) ?? null;
+  }
+
   /** 点击行星后触发：冻结交互并放大该行星 */
   warpTo(planet) {
     if (!planet || this.transition) return;
