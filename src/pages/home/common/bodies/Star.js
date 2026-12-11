@@ -31,8 +31,10 @@ import {
   pow,
   clamp,
   vec3,
+  uniform,
 } from 'three/tsl';
 import { CelestialBody } from './CelestialBody.js';
+import { Corona } from '../features/Corona.js';
 
 /** 用 Canvas 现画一张径向渐变光晕，避免额外下载素材 */
 function createGlowTexture() {
@@ -60,6 +62,8 @@ export class Star extends CelestialBody {
   build() {
     const radius = this.data.display.radius;
     const sunTexture = this.ctx.textures[this.data.textures.surface];
+    // 入场点亮系数：0 全黑、1 正常，太阳的每一层自发光都乘它，避免出现「球体已亮但光晕没亮」
+    this.introUniform = uniform(0);
 
     // 1. 本体：HDR 自发光，给泛光提供能量
     // texture(贴图).rgb 得到颜色节点；贴图缺失时退回纯色，保证材质依然可编译
@@ -71,8 +75,9 @@ export class Star extends CelestialBody {
     const flicker = clamp(noiseA.add(noiseB.mul(0.5)).mul(0.55).add(0.85), 0.55, 1.3);
 
     const surfaceMaterial = new MeshBasicNodeMaterial();
-    // 亮度略低于纯白，让日面纹理不被泛光完全吃掉
-    surfaceMaterial.colorNode = baseColor.mul(flicker).mul(1.9);
+    // HDR 亮度刻意拉到 3.2：既让日面纹理不被泛光吃掉，也让它明显高于星点最大亮度，
+    // 变形宽银幕光晕的阈值才能把太阳和星星区分开
+    surfaceMaterial.colorNode = baseColor.mul(flicker).mul(3.2).mul(this.introUniform);
 
     // 分段数越高球面越圆滑：太阳是画面主角，给到 96×64
     this.mesh = new Mesh(new SphereGeometry(radius, 96, 64), surfaceMaterial);
@@ -88,7 +93,7 @@ export class Star extends CelestialBody {
       depthWrite: false,
       blending: AdditiveBlending,
     });
-    shellMaterial.colorNode = vec3(1.0, 0.5, 0.16).mul(rim).mul(1.5);
+    shellMaterial.colorNode = vec3(1.0, 0.5, 0.16).mul(rim).mul(1.5).mul(this.introUniform);
 
     this.shell = new Mesh(new SphereGeometry(radius * 1.14, 64, 48), shellMaterial);
     this.group.add(this.shell);
@@ -101,16 +106,32 @@ export class Star extends CelestialBody {
       blending: AdditiveBlending,
     });
     // 直接把渐变贴图当颜色输出，alpha 来自贴图本身
-    spriteMaterial.colorNode = texture(glowTexture);
+    spriteMaterial.colorNode = texture(glowTexture).mul(this.introUniform);
 
     this.glow = new Sprite(spriteMaterial);
-    // 光晕不宜过大，否则太阳会糊成一团橙色
-    this.glow.scale.set(radius * 5.2, radius * 5.2, 1);
+    // 光晕不压过横向拉丝，给变形光晕留出可见空间
+    this.glow.scale.set(radius * 4.6, radius * 4.6, 1);
     this.group.add(this.glow);
 
-    // 4. 点光源：decay 设为 0，否则远处行星会黑成剪影
+    // 5. 日冕：放射状光芒，比单纯的圆形光晕更像一颗恒星
+    this.corona = new Corona({ radius, scale: 7.8, introUniform: this.introUniform });
+    this.group.add(this.corona.mesh);
+
+    // 6. 点光源：decay 设为 0，否则远处行星会黑成剪影
     // 构造参数：颜色、强度、影响距离（0=无限）、衰减指数（0=不衰减，非物理但可控）
-    this.light = new PointLight(0xfff1d6, 3.2, 0, 0);
+    this.baseLightIntensity = 3.2;
+    this.light = new PointLight(0xfff1d6, this.baseLightIntensity, 0, 0);
     this.group.add(this.light);
+  }
+
+  /**
+   * 太阳不参与缩放展开（光源缩小会让行星莫名其妙被照亮），改为整体点亮
+   * 本体 / 菲涅尔壳 / 光晕 / 点光源统一跟随同一个系数
+   */
+  setIntro(amount) {
+    this.introAmount = amount;
+    this.group.visible = amount > 0.001;
+    this.introUniform.value = amount;
+    this.light.intensity = this.baseLightIntensity * amount;
   }
 }

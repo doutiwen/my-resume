@@ -34,6 +34,7 @@ import {
   mix,
   // 顶点在「模型空间」的坐标，这里当作噪声采样域，球面采样天然无接缝
   positionLocal,
+  uniform,
 } from 'three/tsl';
 import { CONFIG } from '../config.js';
 
@@ -50,11 +51,18 @@ export class Cosmos {
     this.ctx = ctx;
     this.group = new Group();
     this.group.name = 'cosmos';
+    // 入场点亮系数：0 全黑、1 正常；背景球与星点共用，开场时从纯黑里浮出来
+    this.introUniform = uniform(0);
   }
 
   build() {
     this.buildBackdrop();
     this.buildStars();
+  }
+
+  /** 入场点亮：0 全黑、1 完整星空 */
+  setIntro(amount) {
+    this.introUniform.value = amount;
   }
 
   /** 银河背景球：调暗贴图，再叠一层噪声星云 */
@@ -79,7 +87,7 @@ export class Cosmos {
     // MeshBasicNodeMaterial 不受光照影响（unlit），适合背景这类自发光内容
     const material = new MeshBasicNodeMaterial({ side: BackSide, depthWrite: false });
     // 系数 0.42 把银河贴图压暗，避免抢过太阳与行星
-    material.colorNode = baseColor.mul(0.42).add(tint.mul(mask));
+    material.colorNode = baseColor.mul(0.42).add(tint.mul(mask)).mul(this.introUniform);
 
     this.backdrop = new Mesh(new SphereGeometry(CONFIG.backdropRadius, 48, 32), material);
     // 先于其他物体绘制，保证是「最底层」
@@ -144,7 +152,7 @@ export class Cosmos {
       size: 2,
       sizeAttenuation: true,
     });
-    material.colorNode = colorAttr.mul(twinkle);
+    material.colorNode = colorAttr.mul(twinkle).mul(this.introUniform);
 
     this.stars = new Points(geometry, material);
     this.stars.frustumCulled = false;

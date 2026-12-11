@@ -30,6 +30,8 @@ export class CelestialBody {
     this.targetSpeedFactor = 1;
     this.hoverScale = data.hoverScale ?? 1.12;
     this.currentScale = 1;
+    // 入场展开进度：0 隐藏、1 完整；默认 1，未启用入场时不影响画面
+    this.introAmount = 1;
   }
 
   /** 子类实现：构建 3D 内容 */
@@ -37,6 +39,16 @@ export class CelestialBody {
 
   /** 子类实现：每帧更新，dt 已乘过时间倍速 */
   update() {}
+
+  /**
+   * 入场展开：缩放整组，让行星与轨道像从太阳位置「长」出来
+   * amount 0 时隐藏（避免缩成一点仍在渲染），1 时恢复原样
+   */
+  setIntro(amount) {
+    this.introAmount = amount;
+    this.group.visible = amount > 0.001;
+    this.group.scale.setScalar(Math.max(amount, 0.001));
+  }
 
   /**
    * 创建不可见的放大拾取球

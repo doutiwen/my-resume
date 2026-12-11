@@ -7,14 +7,57 @@
 // 2. MeshStandardNodeMaterial 是 PBR 受光材质，roughness/metalness 决定质感，
 //    它的 map 依然是普通贴图接口，颜色空间由渲染器与 texture.colorSpace 决定。
 // 3. 透明附件（大气/云/环）一律 depthWrite: false，避免半透明物体互相写入深度产生割裂。
-import { Group, Mesh, SphereGeometry, MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Group,
+  Mesh,
+  SphereGeometry,
+  MeshStandardNodeMaterial,
+  MeshToonNodeMaterial,
+  DataTexture,
+  RedFormat,
+  NearestFilter,
+} from 'three/webgpu';
+import { texture, vec3, dot, mix } from 'three/tsl';
 import { CelestialBody } from './CelestialBody.js';
 import { OrbitLine } from '../features/OrbitLine.js';
 import { Atmosphere } from '../features/Atmosphere.js';
 import { CloudLayer } from '../features/CloudLayer.js';
 import { RingSystem } from '../features/RingSystem.js';
+import { HoloShell } from '../features/HoloShell.js';
 import { orbitalPeriodSeconds, spinAngularSpeed } from '../utils/scales.js';
 import { degToRad, damp } from '../utils/math.js';
+
+// ===== 卡通样板：toon 分档光照 + 贴图色阶量化 =====
+// 用 3 阶而不是默认两阶：默认模型最暗档是纯黑，行星背光面会整个消失；
+// 把最暗档抬到 0.35 相当于自带一点环境光，暗面仍能看出形体。
+const TOON_SHADES = [0.35, 0.7, 1.0];
+let toonGradientMap = null;
+
+/** 共享的 1D 渐变贴图，所有卡通材质复用同一份 */
+function getToonGradientMap() {
+  if (!toonGradientMap) {
+    const data = new Uint8Array(TOON_SHADES.map((value) => Math.round(value * 255)));
+    toonGradientMap = new DataTexture(data, TOON_SHADES.length, 1, RedFormat);
+    // 卡通分档必须是硬边，不能让 GPU 做线性插值
+    toonGradientMap.minFilter = NearestFilter;
+    toonGradientMap.magFilter = NearestFilter;
+    toonGradientMap.generateMipmaps = false;
+    toonGradientMap.needsUpdate = true;
+  }
+  return toonGradientMap;
+}
+
+/** 把连续色调压成有限色块，再往灰度反方向外推提饱和 */
+function applyToonTexture(material, map, { levels = 8, saturation = 1.25 } = {}) {
+  const base = texture(map).rgb;
+  // 贴图加载时已解码到线性空间，直接分档会让暗部档位过密、色块整体偏暗；
+  // 先近似转到 sRGB 域再等距分档，最后转回线性，色块之间的间隔才均匀
+  const encoded = base.pow(vec3(0.4545));
+  const stepped = encoded.mul(levels).floor().div(levels);
+  const decoded = stepped.pow(vec3(2.2));
+  const luma = dot(decoded, vec3(0.2126, 0.7152, 0.0722));
+  material.colorNode = mix(vec3(luma), decoded, saturation);
+}
 
 export class Planet extends CelestialBody {
   constructor(data, ctx) {
@@ -43,7 +86,7 @@ export class Planet extends CelestialBody {
     const { textures } = this.ctx;
     // 类别默认值 → 数据里的 render 覆盖（浅合并，按 key 逐个替换）
     const render = { ...this.categoryDefaults(), ...(this.data.render || {}) };
-    this.orbitBaseOpacity = 0.22;
+    this.orbitBaseOpacity = 0.12;
 
     // 装配顺序（由外到内）：
     // pivot(公转) → tiltGroup(轨道半径 + 轴倾角) → 本体 / 拾取球 / 大气 / 云 / 环
@@ -66,8 +109,12 @@ export class Planet extends CelestialBody {
     this.anchor = this.tiltGroup;
 
     // 行星本体
-    this.mesh = this.createSurfaceMesh();
+    this.mesh = this.createSurfaceMesh(render);
     this.tiltGroup.add(this.mesh);
+
+    // 全息壳：挂在行星本体下，随自转与 hover 缩放一起动，比例始终贴合球面
+    this.features.holo = new HoloShell({ radius: this.radius * 1.018 });
+    this.mesh.add(this.features.holo.mesh);
 
     // 放大后的拾取球
     this.tiltGroup.add(this.createPickTarget(this.radius * 1.9));
@@ -117,14 +164,23 @@ export class Planet extends CelestialBody {
   }
 
   /** 用类别默认材质 + 贴图生成行星本体 */
-  createSurfaceMesh() {
+  createSurfaceMesh(render) {
     const style = this.surfaceStyle();
+    const map = this.ctx.textures[this.data.textures.surface];
+
+    // 卡通样板：只有数据里显式配置了 render.toon 的天体走这条路，其余保持写实 PBR
+    if (render.toon) {
+      const options = typeof render.toon === 'object' ? render.toon : {};
+      const material = new MeshToonNodeMaterial({ gradientMap: getToonGradientMap() });
+      if (map) applyToonTexture(material, map, options);
+      return new Mesh(new SphereGeometry(this.radius, 64, 48), material);
+    }
+
     // 知识点：PBR 材质的粗糙度越高越「哑光」，金属度对岩石/气体行星都接近 0
     const material = new MeshStandardNodeMaterial({
       roughness: style.roughness,
       metalness: style.metalness,
     });
-    const map = this.ctx.textures[this.data.textures.surface];
     // NodeMaterial 保留了常规的 map 接口，内部会自动生成 texture 节点
     if (map) material.map = map;
 
@@ -150,8 +206,12 @@ export class Planet extends CelestialBody {
     if (this.features.atmosphere) {
       this.features.atmosphere.setIntensity(this.atmosphereBase * (1 + this.hoverAmount * 0.9));
     }
+    // 全息壳跟随同一个 hover 阻尼值淡入淡出
+    this.features.holo?.setAmount(this.hoverAmount);
     if (this.features.orbit) {
-      this.features.orbit.setOpacity(this.orbitBaseOpacity * (1 + this.hoverAmount * 1.8));
+      this.features.orbit.setOpacity(this.orbitBaseOpacity * (1 + this.hoverAmount * 2.4));
+      // 能量流同步加速并增亮，hover 时有「充能」反馈
+      this.features.orbit.setEnergy(this.hoverAmount);
     }
   }
 

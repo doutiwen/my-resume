@@ -101,6 +101,8 @@ export const PLANETS = [
     display: { radius: 4.3, orbit: 36, startAngle: 1.2 },
     themeColor: '#d8b98b',
     textures: { surface: 'jupiter' },
+    // 卡通样板：toon 分档光照 + 贴图色阶量化，先只在木星上试水
+    render: { toon: { levels: 8, saturation: 1.3 } },
     // GIS 地图页
     page: { path: '/gisMap' },
   },

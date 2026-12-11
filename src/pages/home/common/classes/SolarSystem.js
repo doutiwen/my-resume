@@ -20,9 +20,13 @@ import {
   ACESFilmicToneMapping,
 } from 'three/webgpu';
 // pass 是 TSL 的「把场景渲染到离屏纹理」节点，后续泛光就是从它的输出上做
-import { pass } from 'three/tsl';
-// 泛光节点不在 three/webgpu 主包，位于 addons 的 TSL 节点集合里
+import { pass, uniform, vec2, vec3 } from 'three/tsl';
+// 以下后处理节点同样位于 addons 的 TSL 节点集合里：
+// bloom 泛光 / anamorphic 变形宽银幕光晕 / afterImage 残影 / chromaticAberration 色散
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { anamorphic } from 'three/addons/tsl/display/AnamorphicNode.js';
+import { afterImage } from 'three/addons/tsl/display/AfterImageNode.js';
+import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
 // OrbitControls 会从 'three'（WebGL 构建）内部导入基础类，官方 WebGPU 示例也是这么混用的，可正常工作
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -31,7 +35,7 @@ import { TEXTURE_FILES } from '../data/planets.js';
 import { createStar, createPlanets } from '../bodies/index.js';
 import { Cosmos } from './Cosmos.js';
 import { loadTextures } from '../utils/textures.js';
-import { easeInQuad, lerp } from '../utils/math.js';
+import { clamp, damp, easeInQuad, easeOutCubic, lerp } from '../utils/math.js';
 
 // ===== 实例上的关键数据结构 =====
 // planets: CelestialBody[]        按数据顺序创建的天体列表，每帧统一 update
@@ -74,6 +78,17 @@ export class SolarSystem {
     this.backend = 'webgpu';
     this.destroyed = false;
     this.size = { width: 1, height: 1 };
+
+    // 入场镜头状态：active 期间由时间轴驱动相机，结束后交还给 OrbitControls
+    this.intro = {
+      active: false,
+      elapsed: 0,
+      from: new Vector3(...CONFIG.intro.fromPosition),
+      to: new Vector3(...CONFIG.camera.position),
+    };
+
+    // 空闲自动环绕状态：timer 无操作累计秒数、blend 0~1 的转速系数（用于淡入淡出）
+    this.idle = { timer: 0, blend: 0 };
   }
 
   async init() {
@@ -100,7 +115,9 @@ export class SolarSystem {
       cameraConfig.near,
       cameraConfig.far
     );
-    this.camera.position.set(...cameraConfig.position);
+    // 启用入场时从更远处起步，由入场时间轴推进到默认视角
+    const startPosition = CONFIG.intro.enabled ? CONFIG.intro.fromPosition : cameraConfig.position;
+    this.camera.position.set(...startPosition);
     this.camera.lookAt(0, 0, 0);
     // 相机加入场景，便于后续挂载跟随相机的对象
     this.scene.add(this.camera);
@@ -157,10 +174,13 @@ export class SolarSystem {
       planet.setOrbitVisible(this.orbitsVisible);
     });
 
-    // 7. 后处理管线
+    // 7. 入场：星空与太阳先点亮，行星由内向外依次展开
+    this.setupIntro();
+
+    // 8. 后处理管线
     this.setupPipeline();
 
-    // 8. 事件与渲染循环
+    // 9. 事件与渲染循环
     this.bindEvents();
     this.renderer.setAnimationLoop(() => this.step());
   }
@@ -185,25 +205,174 @@ export class SolarSystem {
     }
   }
 
-  /** 场景 + 泛光合成输出（r184 用 RenderPipeline，PostProcessing 已废弃） */
+  /** 入场初始化：关闭控制器，把星空/太阳归零，行星按轨道半径分配展开延迟 */
+  setupIntro() {
+    if (!CONFIG.intro.enabled) {
+      this.star.setIntro(1);
+      this.cosmos.setIntro(1);
+      this.planets.forEach((planet) => planet.setIntro(1));
+      return;
+    }
+
+    this.intro.active = true;
+    this.intro.elapsed = 0;
+    // 入场期间禁掉控制器，避免用户输入与镜头时间轴抢相机
+    this.controls.enabled = false;
+
+    this.star.setIntro(0);
+    this.cosmos.setIntro(0);
+
+    // 按轨道半径由内向外依次展开，和「行星从太阳位置长出来」的观感一致
+    [...this.planets]
+      .sort((a, b) => a.orbitRadius - b.orbitRadius)
+      .forEach((planet, index) => {
+        planet.introDelay = CONFIG.intro.planetDelay + index * CONFIG.intro.planetStagger;
+        planet.setIntro(0);
+      });
+  }
+
+  /** 入场镜头：相机推进 + 星空与太阳点亮 + 行星依次展开 */
+  updateIntro(dt) {
+    if (!this.intro.active) return;
+
+    const cfg = CONFIG.intro;
+    this.intro.elapsed += dt;
+    const elapsed = this.intro.elapsed;
+
+    // 1. 星空与太阳先点亮，画面从纯黑里浮出来
+    const fade = easeOutCubic(Math.min(1, elapsed / cfg.fadeDuration));
+    this.cosmos.setIntro(fade);
+    this.star.setIntro(fade);
+
+    // 2. 相机从远处缓出到默认视角
+    const t = Math.min(1, elapsed / cfg.duration);
+    this.camera.position.lerpVectors(this.intro.from, this.intro.to, easeOutCubic(t));
+    this.camera.lookAt(0, 0, 0);
+
+    // 3. 行星依次展开：延迟到点后按 planetDuration 缓出
+    let allSettled = true;
+    this.planets.forEach((planet) => {
+      const local = clamp((elapsed - planet.introDelay) / cfg.planetDuration, 0, 1);
+      planet.setIntro(easeOutCubic(local));
+      if (local < 1) allSettled = false;
+    });
+
+    if (t >= 1 && allSettled) this.finishIntro();
+  }
+
+  /** 结束入场（自然结束或用户打断），把相机与控制器交还正常流程 */
+  finishIntro() {
+    if (!this.intro.active) return;
+
+    this.intro.active = false;
+    this.camera.position.copy(this.intro.to);
+    this.camera.lookAt(0, 0, 0);
+
+    this.star.setIntro(1);
+    this.cosmos.setIntro(1);
+    this.planets.forEach((planet) => planet.setIntro(1));
+
+    this.controls.enabled = true;
+    // 让控制器以当前相机位置重建内部球坐标，避免下一帧视角跳变
+    this.controls.update();
+  }
+
+  /** 任何用户输入都调用：重置空闲计时并立刻停下自动环绕 */
+  markActivity() {
+    this.idle.timer = 0;
+    this.idle.blend = 0;
+  }
+
+  /**
+   * 空闲自动环绕：无操作超过 delay 后缓慢绕太阳转，任何输入立即打断
+   * 不用 OrbitControls.autoRotate，因为它的角度按帧累加，高刷屏上会转得更快
+   */
+  updateIdle(dt) {
+    const cfg = CONFIG.idle;
+    // 入场、跳转、悬停、暂停都不该自动转；悬停时停住是为了让用户盯得住行星
+    const blocked =
+      !cfg.enabled || this.intro.active || this.transition || this.hovered || this.paused;
+
+    if (blocked) {
+      this.idle.timer = 0;
+      this.idle.blend = damp(this.idle.blend, 0, 5, dt);
+    } else {
+      this.idle.timer += dt;
+      const running = this.idle.timer >= cfg.delay;
+      // 启动用较慢的阻尼，避免镜头「突然开始转」；停止时收得更快，跟随用户操作
+      this.idle.blend = damp(this.idle.blend, running ? 1 : 0, running ? 1 : 5, dt);
+    }
+
+    if (this.idle.blend > 0.002) {
+      this.rotateAroundTarget(cfg.speed * this.idle.blend * dt);
+    }
+  }
+
+  /** 绕控制器目标点（太阳）水平旋转相机；只改 x/z，俯仰角与距离都保持不动 */
+  rotateAroundTarget(angle) {
+    const target = this.controls.target;
+    const position = this.camera.position;
+    const dx = position.x - target.x;
+    const dz = position.z - target.z;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    position.x = target.x + dx * cos - dz * sin;
+    position.z = target.z + dx * sin + dz * cos;
+  }
+
+  /** 场景 → 残影 → 泛光 + 变形光晕 → 色散 → 输出（r184 用 RenderPipeline，PostProcessing 已废弃） */
   setupPipeline() {
+    const fx = CONFIG.postfx;
+
     // pass() 把整个场景渲染进一张离屏纹理，返回 PassNode
     const scenePass = pass(this.scene, this.camera);
     // getTextureNode() 取出这张纹理对应的节点，可作为后续节点图的输入
     const colorNode = scenePass.getTextureNode();
-    // bloom(输入节点, 强度, 半径, 阈值)
-    // 阈值决定「多亮才发光」：太阳 HDR 亮度远高于阈值所以必发光，行星本体低于阈值不会糊成雾
+
+    // 需要运行时改值的参数统一用 uniform 持有，改 .value 不会触发材质重新编译
+    this.fxUniforms = {
+      afterImageDamp: uniform(fx.afterImage.damp),
+      anamorphicThreshold: uniform(fx.anamorphic.threshold),
+      anamorphicScale: uniform(fx.anamorphic.scale),
+      chromaticStrength: uniform(fx.chromatic.strength),
+      chromaticScale: uniform(fx.chromatic.scale),
+    };
+
+    // 1. 残影：作用于原始画面，让公转与镜头移动都留下拖尾；后续效果都基于它继续加工
+    this.afterImagePass = afterImage(colorNode, this.fxUniforms.afterImageDamp);
+    const trailedNode = this.afterImagePass;
+
+    // 2. 泛光：阈值决定「多亮才发光」，太阳 HDR 亮度远高于阈值所以必发光，行星本体不会糊成雾
     this.bloomPass = bloom(
-      colorNode,
+      trailedNode,
       CONFIG.bloom.strength,
       CONFIG.bloom.radius,
       CONFIG.bloom.threshold
     );
 
-    // RenderPipeline 负责把节点图编译成最终渲染通道；outputNode 就是「最后输出什么」的节点表达式
+    // 3. 变形宽银幕光晕：只给超过阈值的高光做横向拉丝，是「镜头感」的主要来源
+    this.anamorphicPass = anamorphic(
+      trailedNode,
+      this.fxUniforms.anamorphicThreshold,
+      this.fxUniforms.anamorphicScale,
+      fx.anamorphic.samples
+    );
+    // 半分辨率渲染：拉丝本身是模糊的，降采样几乎无损但省一半采样开销
+    this.anamorphicPass.resolutionScale = 0.5;
+    this.anamorphicPass.colorNode = vec3(...fx.anamorphic.color);
+
+    // 4. 合成：原图 + 泛光 + 横向光晕
+    const composite = trailedNode.add(this.bloomPass).add(this.anamorphicPass);
+
+    // 5. 色散收尾：从画面中心向外拉出轻微 RGB 分离，模拟镜头边缘色差
+    // center 显式传 vec2，避免依赖节点默认值
     this.pipeline = new RenderPipeline(this.renderer);
-    // 原图 + 泛光叠加后输出
-    this.pipeline.outputNode = colorNode.add(this.bloomPass);
+    this.pipeline.outputNode = chromaticAberration(
+      composite,
+      this.fxUniforms.chromaticStrength,
+      vec2(0.5, 0.5),
+      this.fxUniforms.chromaticScale
+    );
   }
 
   bindEvents() {
@@ -216,9 +385,13 @@ export class SolarSystem {
         this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
         this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
         this.pointerDirty = true;
+        this.markActivity();
       },
       pointerdown: (event) => {
         this.pressPosition = { x: event.clientX, y: event.clientY };
+        this.markActivity();
+        // 入场期间任意按下都立刻结束入场，避免用户觉得「点不动、拖不动」
+        if (this.intro.active) this.finishIntro();
       },
       pointerup: (event) => {
         // 拖动视角时不触发跳转
@@ -230,6 +403,11 @@ export class SolarSystem {
       pointerleave: () => {
         this.pointerDirty = false;
         this.setHovered(null);
+      },
+      // 滚轮缩放同样跳过入场
+      wheel: () => {
+        this.markActivity();
+        if (this.intro.active) this.finishIntro();
       },
       visibility: () => {
         if (!this.renderer) return;
@@ -246,6 +424,8 @@ export class SolarSystem {
     dom.addEventListener('pointerdown', this.handlers.pointerdown);
     dom.addEventListener('pointerup', this.handlers.pointerup);
     dom.addEventListener('pointerleave', this.handlers.pointerleave);
+    // passive：不阻止默认滚动，只做「打断入场」的旁路监听
+    dom.addEventListener('wheel', this.handlers.wheel, { passive: true });
     document.addEventListener('visibilitychange', this.handlers.visibility);
 
     // 用 ResizeObserver 监听容器尺寸（比监听 window.resize 更准确，侧边栏折叠也能感知）
@@ -264,6 +444,9 @@ export class SolarSystem {
     // 暂停时把时间步长归零，画面照常渲染但天体不再运动
     const delta = this.paused ? 0 : rawDelta * this.timeScale;
 
+    // 入场镜头优先推进：它决定本帧相机位置
+    this.updateIntro(rawDelta);
+
     // 更新顺序：先推进运动 → 再跑交互过渡 → 再拾取 → 再过渡动画 → 最后出图
     // 把「运动」和「hover 过渡」分成两套 dt：天体运动受暂停/倍速影响，hover 动画始终按真实时间走
     this.planets.forEach((planet) => planet.update(delta));
@@ -271,15 +454,19 @@ export class SolarSystem {
     this.planets.forEach((planet) => planet.updateHoverState(rawDelta));
     this.cosmos.update(rawDelta);
 
-    if (this.pointerDirty) this.updateHoverPick();
+    // 入场期间行星还没展开，不参与拾取
+    if (!this.intro.active && this.pointerDirty) this.updateHoverPick();
     if (this.hovered) {
       const position = this.hovered.getScreenPosition(this.camera, this.size.width, this.size.height);
       this.callbacks.onHoverMove?.(position);
     }
 
     this.updateTransition(rawDelta);
-    // 阻尼惯性需要每帧推进
-    this.controls.update();
+    // 空闲时缓慢环绕：必须在 controls.update() 之前改相机位置，改动才会被保留
+    this.updateIdle(rawDelta);
+    // 入场期间相机由时间轴驱动；OrbitControls.update() 会按 min/maxDistance 把相机夹回，
+    // 所以只在入场结束后交还控制权
+    if (!this.intro.active) this.controls.update();
     // 有后处理时用 pipeline.render() 代替 renderer.render()
     this.pipeline.render();
   }
@@ -298,7 +485,11 @@ export class SolarSystem {
   }
 
   setHovered(body) {
+    // 入场期间行星还没展开，先不响应 hover，避免信息卡指向一个还看不见的球
+    if (this.intro.active) return;
     if (this.hovered === body) return;
+    // 目录悬停也会走到这里，算作用户活动，重置空闲计时
+    this.markActivity();
     this.hovered?.setHover(false);
     this.hovered = body;
     body?.setHover(true);
@@ -318,6 +509,9 @@ export class SolarSystem {
   warpTo(planet) {
     if (!planet || this.transition) return;
 
+    // 目录点击可能发生在入场途中，先把镜头落位再开始放大
+    this.finishIntro();
+    this.markActivity();
     this.controls.enabled = false;
     this.callbacks.onHoverChange?.(null);
 
@@ -344,9 +538,13 @@ export class SolarSystem {
     const eased = easeInQuad(transition.t);
     // 直接改 Mesh 的 scale：缩放会作用到它的所有子节点（大气、云、环）
     transition.body.mesh.scale.setScalar(lerp(transition.fromScale, transition.targetScale, eased));
-    // 冲刺时把泛光拉高，让画面“吞没”在光里
-    // 知识点：bloom 的 strength/radius/threshold 都是 uniform 节点，运行时改 .value 即可，无需重建材质
+    // 冲刺时把泛光、横向光晕、残影与色散一起拉高，让画面“吞没”在光里
+    // 知识点：这些参数都是 uniform 节点，运行时改 .value 即可，无需重建材质
+    const fx = CONFIG.postfx;
     this.bloomPass.strength.value = lerp(CONFIG.bloom.strength, CONFIG.bloom.warpStrength, eased);
+    this.fxUniforms.afterImageDamp.value = lerp(fx.afterImage.damp, fx.afterImage.warpDamp, eased);
+    this.fxUniforms.anamorphicScale.value = lerp(fx.anamorphic.scale, fx.anamorphic.scale * 1.8, eased);
+    this.fxUniforms.chromaticStrength.value = lerp(fx.chromatic.strength, fx.chromatic.warpStrength, eased);
   }
 
   setTimeScale(value) {
@@ -363,6 +561,9 @@ export class SolarSystem {
   }
 
   resetView() {
+    // 入场途中点重置：先落位到终点，避免镜头时间轴和重置抢相机
+    this.finishIntro();
+    this.markActivity();
     this.camera.position.set(...CONFIG.camera.position);
     this.controls.target.set(0, 0, 0);
     this.controls.update();
@@ -396,6 +597,7 @@ export class SolarSystem {
       dom.removeEventListener('pointerdown', this.handlers.pointerdown);
       dom.removeEventListener('pointerup', this.handlers.pointerup);
       dom.removeEventListener('pointerleave', this.handlers.pointerleave);
+      dom.removeEventListener('wheel', this.handlers.wheel);
       document.removeEventListener('visibilitychange', this.handlers.visibility);
     }
 
@@ -405,6 +607,10 @@ export class SolarSystem {
     this.planets.forEach((planet) => planet.dispose());
     this.star?.dispose();
     this.cosmos?.dispose();
+    // 后处理节点各自持有离屏纹理，需要逐个释放
+    this.bloomPass?.dispose?.();
+    this.anamorphicPass?.dispose?.();
+    this.afterImagePass?.dispose?.();
     this.pipeline?.dispose?.();
     this.renderer?.dispose();
     dom?.remove();

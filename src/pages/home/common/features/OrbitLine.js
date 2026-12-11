@@ -1,59 +1,110 @@
-// 轨道线：一圈淡淡的圆环，hover 时提亮
+// 轨道：程序化流动能量光带
 //
-// 知识点：
-// 1. WebGPU 后端的图元只支持 line-list / line-strip，不支持 LineLoop，
-//    所以这里用 Line + 手动闭合首尾顶点（多存一个点即可）。
-// 2. LineBasicNodeMaterial 的透明度用 opacityNode + uniform 控制：
-//    运行时直接改 material.opacity 不一定能刷新到已编译的着色器。
-// 3. 线段宽度在多数 GPU 上固定为 1px（linewidth 基本失效），靠颜色与透明度营造存在感。
-import { BufferGeometry, BufferAttribute, Line, LineBasicNodeMaterial, Color } from 'three/webgpu';
-import { vec3, uniform } from 'three/tsl';
-import { damp } from '../utils/math.js';
+// ===== 本文件涉及的 three.js / TSL 知识点 =====
+// 1. WebGPU 后端的线宽固定 1px（linewidth 基本失效），所以不再用 Line，
+//    改用 RingGeometry 造一条「有宽度」的平面环带，粗细与软边都可控。
+// 2. 环带在几何阶段 rotateX(-90°) 摆到 XZ 平面，模型空间的 xz 分量可直接求出极角。
+// 3. atan(z, x) 的两参形式等价于 atan2，把环带参数化成 0~1 的周长坐标；
+//    再叠一个随时间推进的相位 uniform，就是沿轨道流动的亮段。
+// 4. 径向用 smoothstep 做内外软边：光带中心亮、两侧淡出，避免生硬的锯齿边缘。
+import { RingGeometry, Mesh, MeshBasicNodeMaterial, AdditiveBlending, DoubleSide, Color } from 'three/webgpu';
+import {
+  vec3,
+  uniform,
+  positionLocal,
+  atan,
+  length,
+  smoothstep,
+  oneMinus,
+  fract,
+  mix,
+} from 'three/tsl';
+import { CONFIG } from '../config.js';
+import { damp, lerp } from '../utils/math.js';
 
 export class OrbitLine {
   /**
    * @param {{ radius: number, color?: number|string, opacity?: number, segments?: number }} options
    * radius   轨道半径（等于行星公转半径）
-   * color    线条颜色，通常取行星主题色
-   * opacity  基础透明度，hover 时会被 Planet 调高
-   * segments 分段数，160 段在常见缩放下已经足够圆
+   * color    光带颜色，通常取行星主题色
+   * opacity  基础亮度，hover 时会被 Planet 调高
+   * segments 环向分段数，决定圆弧平滑度
    */
-  constructor({ radius, color = 0x6688aa, opacity = 0.22, segments = 160 }) {
-    // WebGPU 后端不支持 LineLoop，改用 Line 并手动闭合首尾
-    const positions = new Float32Array((segments + 1) * 3);
-    for (let i = 0; i <= segments; i += 1) {
-      const angle = (i / segments) * Math.PI * 2;
-      positions[i * 3] = Math.cos(angle) * radius;
-      positions[i * 3 + 1] = 0;
-      positions[i * 3 + 2] = Math.sin(angle) * radius;
-    }
+  constructor({ radius, color = 0x6688aa, opacity = 0.12, segments = 256 }) {
+    const flow = CONFIG.orbit;
+    // 细窄光带：带宽只占轨道半径的千分之几，靠泛光向外扩散出现「光」的厚度
+    const halfWidth = 0.06 + radius * 0.0035;
+    const inner = radius - halfWidth;
+    const outer = radius + halfWidth;
 
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+    // RingGeometry 默认在 XY 平面，绕 X 轴 -90° 摆到 XZ 平面（行星公转平面）
+    const geometry = new RingGeometry(inner, outer, segments, 1);
+    geometry.rotateX(-Math.PI / 2);
 
-    // Color 构造时已按 sRGB 转工作色彩空间，无需再手动转换
+    // Color 构造时已按 sRGB 转到线性工作空间
     const linear = new Color(color);
-    this.opacityUniform = uniform(opacity);
+
     this.baseOpacity = opacity;
     this.targetOpacity = opacity;
+    this.opacityUniform = uniform(opacity);
+    this.energyUniform = uniform(0);
+    // 流光相位在 JS 侧累积，速度变化时不会出现位置突跳
+    this.phaseUniform = uniform(0);
+    this.speed = flow.flowSpeed;
 
-    const material = new LineBasicNodeMaterial({ transparent: true, depthWrite: false });
-    material.colorNode = vec3(linear.r, linear.g, linear.b);
-    // 用 uniform 控制透明度，避免运行时改材质属性不生效
-    material.opacityNode = this.opacityUniform;
+    // 周长坐标：0~1 表示绕轨道一整圈
+    const angle = atan(positionLocal.z, positionLocal.x);
+    const along = angle.div(Math.PI * 2).add(0.5);
 
-    this.mesh = new Line(geometry, material);
+    // 流动亮段：段数取整保证接缝处 fract 连续，不会出现断点
+    const cycle = fract(along.mul(flow.flowSegments).sub(this.phaseUniform));
+    // 彗尾形状：头部快速升起、尾部缓慢淡出，其余区间归零
+    const pulse = smoothstep(0, 0.02, cycle).mul(oneMinus(smoothstep(0.02, 0.2, cycle)));
+
+    // 径向软边：内外边缘各留一段过渡带
+    const radial = length(positionLocal.xz);
+    const soft = halfWidth * 0.55;
+    const edge = smoothstep(inner, inner + soft, radial).mul(
+      oneMinus(smoothstep(outer - soft, outer, radial))
+    );
+
+    // 亮度 = 底光 + 流光；底光只勾出轨道轮廓，流光峰值会超过泛光阈值形成光团
+    const glow = this.opacityUniform.add(pulse.mul(mix(1.2, 2.4, this.energyUniform)));
+
+    const material = new MeshBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      // 加法混合：光带叠加在背景上而不是盖住它，才有「发光」的观感
+      blending: AdditiveBlending,
+      // 相机始终在黄道面上方，但双面渲染能避免俯仰到极限时环带整条消失
+      side: DoubleSide,
+    });
+    material.colorNode = vec3(linear.r, linear.g, linear.b).mul(glow).mul(edge);
+
+    this.mesh = new Mesh(geometry, material);
+    // 环带覆盖范围大且始终在视野内，跳过视锥剔除
     this.mesh.frustumCulled = false;
   }
 
-  /** 设置目标透明度（hover 提亮用） */
+  /** 设置目标亮度（hover 提亮用） */
   setOpacity(value) {
     this.targetOpacity = value;
   }
 
-  /** 每帧向目标透明度平滑过渡 */
+  /** 设置能量强度（0 常态、1 悬停），同时影响流光亮度与流速 */
+  setEnergy(value) {
+    this.energyUniform.value = value;
+  }
+
+  /** 每帧推进：亮度阻尼 + 相位累积 */
   update(dt) {
     this.opacityUniform.value = damp(this.opacityUniform.value, this.targetOpacity, 6, dt);
+
+    const flow = CONFIG.orbit;
+    const targetSpeed = lerp(flow.flowSpeed, flow.hoverSpeed, this.energyUniform.value);
+    this.speed = damp(this.speed, targetSpeed, 4, dt);
+    // 取模保持在 [0,1)，长时间运行也不会丢精度
+    this.phaseUniform.value = (this.phaseUniform.value + this.speed * dt) % 1;
   }
 
   setVisible(visible) {
