@@ -52,12 +52,12 @@ export const CONFIG = {
   bloom: { strength: 0.4, radius: 0.5, threshold: 1.2, warpStrength: 1.4 },
 
   // 后处理：在写实底图上叠「电影镜头」质感
-  // anamorphic  变形宽银幕光晕：threshold 起辉亮度（必须高于星点最大亮度，否则星星会被拉成横线）
-  //             scale 横向拉伸倍数、samples 采样数、color 拉丝颜色（sRGB）
+  // anamorphic  变形宽银幕光晕（当前关闭）：它会横向拉丝任何超过阈值的像素，
+  //             而为了让它只作用于太阳，曾把太阳 HDR 推到 3.2，代价是日面纹理被冲掉
   // chromatic   色散：strength 强度、scale 径向分级强度、warpStrength 跳转时强度
   // afterImage  残影：damp 每帧保留比例（越高拖尾越长）、warpDamp 跳转时的保留比例
   postfx: {
-    anamorphic: { threshold: 1.7, scale: 2.2, samples: 20, color: [0.16, 0.62, 1.0] },
+    anamorphic: { enabled: false, threshold: 1.7, scale: 2.2, samples: 20, color: [0.16, 0.62, 1.0] },
     // 色散只做极轻的边缘色差：轨道线只有 1~2px 宽，强度再高就会被拆成红绿蓝三条
     chromatic: { strength: 0.07, scale: 0.3, warpStrength: 0.9 },
     afterImage: { damp: 0.5, warpDamp: 0.88 },
@@ -74,7 +74,7 @@ export const CONFIG = {
   transition: { zoom: 0.6, pushDelay: 520 },
 
   // 星空层配置：数量、半径范围、亮度范围
-  // 亮度上限压在变形光晕阈值（1.7）以下，保证只有太阳会被横向拉丝
+  // 星点用 HDR 亮度表现大小差异（WebGPU 下点固定 1px，改不了点尺寸）
   stars: [
     { count: 2200, radiusMin: 260, radiusMax: 340, brightnessMin: 0.9, brightnessMax: 1.5 },
     { count: 6000, radiusMin: 420, radiusMax: 620, brightnessMin: 0.6, brightnessMax: 1.1 },

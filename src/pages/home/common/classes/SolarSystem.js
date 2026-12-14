@@ -174,13 +174,22 @@ export class SolarSystem {
       planet.setOrbitVisible(this.orbitsVisible);
     });
 
-    // 7. 入场：星空与太阳先点亮，行星由内向外依次展开
-    this.setupIntro();
-
-    // 8. 后处理管线
+    // 7. 后处理管线
     this.setupPipeline();
 
-    // 9. 事件与渲染循环
+    // 8. 预热
+    //    顺序很关键：此时所有天体还是可见的，compileAsync 才能把它们全部编译到。
+    //    compileAsync 内部是靠 render(scene, camera) 遍历场景的，visible=false 的对象会被跳过；
+    //    如果先执行 setupIntro（它会把行星整组隐藏），预热就会漏掉行星与轨道，
+    //    卡顿会推迟到入场动画里「行星开始展开」的那一帧。
+    await this.renderer.compileAsync(this.scene, this.camera);
+    // 再真正渲染一帧，把贴图上传、后处理离屏纹理分配也一并吃掉；此时画面被加载遮罩盖住
+    this.pipeline.render();
+
+    // 9. 入场初始化：预热完成后才把所有天体归零隐藏，准备逐帧展开
+    this.setupIntro();
+
+    // 10. 事件与渲染循环
     this.bindEvents();
     this.renderer.setAnimationLoop(() => this.step());
   }
@@ -351,18 +360,23 @@ export class SolarSystem {
     );
 
     // 3. 变形宽银幕光晕：只给超过阈值的高光做横向拉丝，是「镜头感」的主要来源
-    this.anamorphicPass = anamorphic(
-      trailedNode,
-      this.fxUniforms.anamorphicThreshold,
-      this.fxUniforms.anamorphicScale,
-      fx.anamorphic.samples
-    );
-    // 半分辨率渲染：拉丝本身是模糊的，降采样几乎无损但省一半采样开销
-    this.anamorphicPass.resolutionScale = 0.5;
-    this.anamorphicPass.colorNode = vec3(...fx.anamorphic.color);
+    //    可通过 postfx.anamorphic.enabled 关闭；关闭时不挂载节点，合成链路少一路
+    this.anamorphicPass = null;
+    if (fx.anamorphic.enabled) {
+      this.anamorphicPass = anamorphic(
+        trailedNode,
+        this.fxUniforms.anamorphicThreshold,
+        this.fxUniforms.anamorphicScale,
+        fx.anamorphic.samples
+      );
+      // 半分辨率渲染：拉丝本身是模糊的，降采样几乎无损但省一半采样开销
+      this.anamorphicPass.resolutionScale = 0.5;
+      this.anamorphicPass.colorNode = vec3(...fx.anamorphic.color);
+    }
 
-    // 4. 合成：原图 + 泛光 + 横向光晕
-    const composite = trailedNode.add(this.bloomPass).add(this.anamorphicPass);
+    // 4. 合成：原图 + 泛光（+ 横向光晕）
+    let composite = trailedNode.add(this.bloomPass);
+    if (this.anamorphicPass) composite = composite.add(this.anamorphicPass);
 
     // 5. 色散收尾：从画面中心向外拉出轻微 RGB 分离，模拟镜头边缘色差
     // center 显式传 vec2，避免依赖节点默认值
@@ -543,8 +557,11 @@ export class SolarSystem {
     const fx = CONFIG.postfx;
     this.bloomPass.strength.value = lerp(CONFIG.bloom.strength, CONFIG.bloom.warpStrength, eased);
     this.fxUniforms.afterImageDamp.value = lerp(fx.afterImage.damp, fx.afterImage.warpDamp, eased);
-    this.fxUniforms.anamorphicScale.value = lerp(fx.anamorphic.scale, fx.anamorphic.scale * 1.8, eased);
     this.fxUniforms.chromaticStrength.value = lerp(fx.chromatic.strength, fx.chromatic.warpStrength, eased);
+    // 变形光晕关闭时节点不存在，跳过对应参数
+    if (this.anamorphicPass) {
+      this.fxUniforms.anamorphicScale.value = lerp(fx.anamorphic.scale, fx.anamorphic.scale * 1.8, eased);
+    }
   }
 
   setTimeScale(value) {
