@@ -11,6 +11,8 @@ node_modules
 dist
 # Cesium 运行时资源由 scripts/copy-cesium.mjs 在 dev/build 前生成
 public/cesium
+# unplugin-auto-import 自动生成的 eslint 全局变量声明（eslintrc.enabled: true）
+.eslintrc-auto-import.json
 # 旧版低代码引擎归档（不参与构建）
 tmp-lowcode-archive
 dist-ssr

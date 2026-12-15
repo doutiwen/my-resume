@@ -1,15 +1,24 @@
 <template>
   <div class="map-legend">
-    <!-- 收起状态：只留一个入口按钮 -->
+    <!-- 收起状态：只留一个入口按钮，带色彩预览与档数角标 -->
     <button
       v-if="!open"
       type="button"
       class="legend-trigger"
       :style="style"
       :aria-expanded="open"
+      :title="`展开${title}`"
       @click="toggle"
     >
-      {{ title }}
+      <span v-if="previewEntries.length" class="legend-trigger-swatches" aria-hidden="true">
+        <i
+          v-for="(entry, index) in previewEntries"
+          :key="index"
+          :style="{ backgroundColor: entry.color }"
+        ></i>
+      </span>
+      <span>{{ title }}</span>
+      <span v-if="totalEntries" class="legend-trigger-count">{{ totalEntries }}</span>
     </button>
 
     <section v-else class="legend-panel" :style="style" role="region" aria-label="图例">
@@ -24,8 +33,24 @@
         <p v-if="isEmpty" class="legend-empty">暂无图例</p>
 
         <div v-for="(group, index) in visibleGroups" :key="index" class="legend-group">
-          <p v-if="group.name" class="legend-group-name">{{ group.name }}</p>
-          <LegendItem v-for="(entry, entryIndex) in group.entries" :key="entryIndex" :entry="entry" />
+          <button
+            v-if="group.name"
+            type="button"
+            class="legend-group-toggle"
+            :aria-expanded="!closedGroups[index]"
+            @click="toggleGroup(index)"
+          >
+            <span class="legend-group-name">{{ group.name }}</span>
+            <span class="legend-group-count">{{ group.entries.length }}</span>
+            <span :class="['legend-group-arrow', { 'is-closed': closedGroups[index] }]">▾</span>
+          </button>
+          <div v-show="!closedGroups[index]" class="legend-group-body">
+            <LegendItem
+              v-for="(entry, entryIndex) in group.entries"
+              :key="entryIndex"
+              :entry="entry"
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -63,6 +88,21 @@
   /** 过滤掉空分组，避免出现只有标题没有内容的区块 */
   const visibleGroups = computed(() => (props.groups ?? []).filter((group) => group?.entries?.length));
   const isEmpty = computed(() => visibleGroups.value.length === 0);
+  const totalEntries = computed(() =>
+    visibleGroups.value.reduce((sum, group) => sum + group.entries.length, 0)
+  );
+  /** 收起按钮上的色彩预览：只取前 5 个带颜色的图例项 */
+  const previewEntries = computed(() =>
+    visibleGroups.value
+      .flatMap((group) => group.entries)
+      .filter((entry) => entry?.color)
+      .slice(0, 5)
+  );
+  /** 分组折叠状态：键为分组下标 */
+  const closedGroups = ref({});
+  function toggleGroup(index) {
+    closedGroups.value = { ...closedGroups.value, [index]: !closedGroups.value[index] };
+  }
 
   function toggle() {
     open.value = !open.value;
@@ -87,7 +127,10 @@
   }
 
   .legend-trigger {
-    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     background: #ffffff;
@@ -95,6 +138,41 @@
     color: #334155;
     cursor: pointer;
     box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .legend-trigger:hover {
+    background: #f8fafc;
+  }
+
+  .legend-trigger-swatches {
+    display: flex;
+    align-items: center;
+  }
+
+  .legend-trigger-swatches i {
+    display: block;
+    width: 8px;
+    height: 8px;
+    margin-left: -2px;
+    border: 1px solid #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
+  }
+
+  .legend-trigger-swatches i:first-child {
+    margin-left: 0;
+  }
+
+  .legend-trigger-count {
+    min-width: 14px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    font-size: 10px;
+    line-height: 14px;
+    color: #475569;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
 
   .legend-panel {
@@ -144,11 +222,43 @@
     border-top: 1px solid #e2e8f0;
   }
 
+  .legend-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0 0 6px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+  }
+
   .legend-group-name {
-    margin: 0 0 6px;
+    flex: 1 1 auto;
+    margin: 0;
     font-size: 12px;
     font-weight: 600;
     color: #64748b;
+  }
+
+  .legend-group-count {
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    font-size: 10px;
+    line-height: 14px;
+    color: #64748b;
+  }
+
+  .legend-group-arrow {
+    font-size: 10px;
+    color: #94a3b8;
+    transition: transform 0.15s ease;
+  }
+
+  .legend-group-arrow.is-closed {
+    transform: rotate(-90deg);
   }
 
   .legend-empty {

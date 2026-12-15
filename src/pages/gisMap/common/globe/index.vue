@@ -2,6 +2,11 @@
   <div class="globe-view">
     <div ref="containerRef" class="globe-view__canvas"></div>
 
+    <div v-if="loading" class="globe-view__loading" role="status">
+      <span class="globe-view__spinner" aria-hidden="true"></span>
+      正在加载地球…
+    </div>
+
     <section class="globe-view__panel">
       <h2 class="globe-view__title">地球视图</h2>
       <label class="globe-view__switch">
@@ -16,12 +21,29 @@
         <input v-model="showRoads" type="checkbox" />
         路网（放大后显示）
       </label>
-      <p v-if="analysisOverlay?.features?.length" class="globe-view__tip">已叠加分析结果</p>
+      <label class="globe-view__switch">
+        <input v-model="showColumns" type="checkbox" />
+        3D 柱体（按面积）
+      </label>
+      <label class="globe-view__switch">
+        <input v-model="showFlows" type="checkbox" />
+        城市流向弧线
+      </label>
+      <p v-if="showFlows" class="globe-view__tip">弧线为示意流向：流光从起点飞向终点</p>
+      <p
+        v-if="analysisOverlay?.features?.length || analysisOverlay?.bufferFeatures?.length"
+        class="globe-view__tip"
+      >
+        分析结果：颜色=省份，柱高=覆盖面积；淡橙体为缓冲范围
+      </p>
+      <p v-if="pickedCoverage" class="globe-view__coverage">
+        {{ pickedCoverage.name }} · 覆盖 {{ pickedCoverage.areaText }}（{{ pickedCoverage.percent }}%）
+      </p>
       <p v-if="selected" class="globe-view__selected">
         {{ selected.name }}
         <span v-if="selected.area"> · {{ formatArea(selected.area) }}</span>
       </p>
-      <p v-else class="globe-view__tip">点击省份或城市查看信息</p>
+      <p v-else-if="!pickedCoverage" class="globe-view__tip">点击省份、城市或分析柱体查看信息</p>
     </section>
 
     <p v-if="error" class="globe-view__error">{{ error }}</p>
@@ -31,6 +53,17 @@
 
 <script setup>
   import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+  import {
+    MAX_COLUMN_HEIGHT,
+    buildFlowArcPoints,
+    columnHeightForArea,
+  } from './globeMath.js';
+  import { createFlowArcMaterialProperty } from './flowArcMaterial.js';
+  import {
+    buildCoverageEntries,
+    bufferHeightForDistance,
+    easeOutCubic,
+  } from './analysisSymbology.js';
 
   defineOptions({ name: 'gis-globe-view' });
 
@@ -78,6 +111,24 @@
     { name: '台北', lon: 121.565, lat: 25.033 },
   ];
 
+  /** 流向弧线的示意线路：[起点城市, 终点城市]，方向由起点指向终点 */
+  const FLOW_ROUTES = [
+    ['北京', '上海'],
+    ['北京', '广州'],
+    ['北京', '成都'],
+    ['北京', '西安'],
+    ['北京', '武汉'],
+    ['上海', '广州'],
+    ['上海', '成都'],
+    ['上海', '武汉'],
+    ['广州', '重庆'],
+    ['广州', '成都'],
+    ['成都', '西安'],
+    ['武汉', '西安'],
+  ];
+  /** 覆盖碎片柱体生长动画时长（毫秒） */
+  const ANALYSIS_GROW_MS = 550;
+
   const BASEMAP_IMAGERY = {
     satellite:
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -88,11 +139,16 @@
   };
 
   const containerRef = ref(null);
+  const loading = ref(true);
   const error = ref('');
   const showCities = ref(true);
   const showProvinceLabels = ref(true);
   const showRoads = ref(true);
+  const showColumns = ref(true);
+  const showFlows = ref(true);
   const selected = ref(null);
+  /** 点击分析柱体后展示的覆盖信息 */
+  const pickedCoverage = ref(null);
 
   let viewer = null;
   let resizeObserver = null;
@@ -103,8 +159,15 @@
   let transportLayer = null;
   let provinceDataSource = null;
   let analysisDataSource = null;
+  let analysisBufferDataSource = null;
   let cityEntities = [];
   let provinceLabelEntities = [];
+  let flowEntities = [];
+  let columnEdgeEntities = [];
+  let analysisEdgeEntities = [];
+  /** 分析碎片 entity id → 覆盖信息，点击柱体时读取 */
+  let analysisInfoById = new Map();
+  let analysisAnimationFrame = 0;
   let highlighted = null;
   let highlightedMaterial = null;
 
@@ -188,12 +251,13 @@
     highlighted = entity;
     highlightedMaterial = entity.polygon.material;
     entity.polygon.material = new cesium.ColorMaterialProperty(
-      cesium.Color.fromCssColorString('#22d3ee').withAlpha(0.5)
+      cesium.Color.fromCssColorString('#22d3ee').withAlpha(showColumns.value ? 0.85 : 0.5)
     );
   }
 
   function clearSelection() {
     selected.value = null;
+    pickedCoverage.value = null;
     clearHighlight();
   }
 
@@ -245,15 +309,22 @@
     if (!provinceDataSource || !cesium) return;
     clearHighlight();
     const breaks = props.choropleth ? computeBreaks() : [];
+    const columns = showColumns.value;
 
     provinceDataSource.entities.values.forEach((entity) => {
       if (!entity.polygon) return;
       const color = props.choropleth
         ? cesium.Color.fromCssColorString(colorForArea(readProperty(entity, 'area') ?? 0, breaks))
         : cesium.Color.fromCssColorString('#0fdc78');
-      entity.polygon.material = new cesium.ColorMaterialProperty(
-        color.withAlpha(props.choropleth ? props.opacity : 0.14 * props.opacity)
-      );
+      // 拉伸成柱体时用更实的材质，并关闭 Cesium 自带的 polygon 轮廓线：
+      // 1px 轮廓叠在半透明侧面上会出现断断续续的虚线感，清晰顶边改由顶面折线勾勒
+      const alpha = columns
+        ? Math.max(props.choropleth ? props.opacity : 0.82, 0.85)
+        : props.choropleth
+          ? props.opacity
+          : 0.14 * props.opacity;
+      entity.polygon.material = new cesium.ColorMaterialProperty(color.withAlpha(alpha));
+      entity.polygon.outline = !columns;
     });
 
     const target = findProvinceEntity(props.selectedId);
@@ -264,6 +335,82 @@
       };
       highlightEntity(target);
     }
+  }
+
+  function removeColumnEdges() {
+    if (viewer && cesium) {
+      columnEdgeEntities.forEach((entity) => viewer.entities.remove(entity));
+    }
+    columnEdgeEntities = [];
+  }
+
+  /**
+   * 用折线在柱体顶面勾出清晰的省界
+   * Cesium 的 polygon 轮廓在拉伸几何上会断线，改用屏幕空间折线宽度稳定且连续
+   */
+  function addColumnEdges(maxArea) {
+    if (!viewer || !cesium) return;
+    const material = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#064e3b').withAlpha(0.95)
+    );
+
+    props.features.forEach((feature) => {
+      const height = columnHeightForArea(
+        feature.properties?.area ?? 0,
+        maxArea,
+        MAX_COLUMN_HEIGHT
+      );
+      if (height <= 0) return;
+
+      const geometry = feature.geometry;
+      const polygons =
+        geometry?.type === 'Polygon'
+          ? [geometry.coordinates]
+          : geometry?.type === 'MultiPolygon'
+            ? geometry.coordinates
+            : [];
+
+      polygons.forEach((polygon) => {
+        const ring = polygon?.[0];
+        if (!ring?.length) return;
+        // 稍微抬高一点避开顶面深度冲突
+        const positions = ring.map(([lon, lat]) =>
+          cesium.Cartesian3.fromDegrees(lon, lat, height + 100)
+        );
+        columnEdgeEntities.push(
+          viewer.entities.add({
+            properties: { kind: 'column-edge' },
+            polyline: {
+              positions,
+              width: 2,
+              material,
+              arcType: cesium.ArcType.NONE,
+            },
+          })
+        );
+      });
+    });
+  }
+
+  /** 按面积把省份面拉伸成 3D 柱体；关闭时移除拉伸恢复平面 */
+  function applyColumnExtrusion() {
+    if (!provinceDataSource || !cesium) return;
+    const areas = props.features.map((feature) => feature.properties?.area ?? 0);
+    const maxArea = Math.max(...areas, 0);
+    removeColumnEdges();
+
+    provinceDataSource.entities.values.forEach((entity) => {
+      if (!entity.polygon) return;
+      if (!showColumns.value) {
+        entity.polygon.extrudedHeight = undefined;
+        return;
+      }
+      const area = readProperty(entity, 'area') ?? 0;
+      const height = columnHeightForArea(area, maxArea, MAX_COLUMN_HEIGHT);
+      entity.polygon.extrudedHeight = height > 0 ? height : undefined;
+    });
+
+    if (showColumns.value) addColumnEdges(maxArea);
   }
 
   function applySelectionFromParent() {
@@ -316,7 +463,7 @@
           properties: { name: feature.properties?.name ?? '' },
           label: {
             text: feature.properties?.name ?? '',
-            font: '600 12px "Microsoft YaHei", sans-serif',
+            font: '600 14px "Microsoft YaHei", sans-serif',
             fillColor: cesium.Color.fromCssColorString('#fbbf24'),
             outlineColor: cesium.Color.fromCssColorString('#0f172a'),
             outlineWidth: 3,
@@ -335,8 +482,8 @@
       const label = {
         text: city.name,
         font: city.major
-          ? '600 13px "Microsoft YaHei", sans-serif'
-          : '12px "Microsoft YaHei", sans-serif',
+          ? '600 14px "Microsoft YaHei", sans-serif'
+          : '13px "Microsoft YaHei", sans-serif',
         fillColor: cesium.Color.WHITE,
         outlineColor: cesium.Color.fromCssColorString('#0f172a'),
         outlineWidth: 3,
@@ -366,11 +513,63 @@
     });
   }
 
+  /** 沿示意线路绘制高抛的流向弧线：整条线保留淡色底光，流光从起点滑向终点 */
+  function addFlowArcs() {
+    if (!viewer || !cesium) return;
+    const byName = new Map(CITIES.map((city) => [city.name, city]));
+    const created = [];
+
+    FLOW_ROUTES.forEach(([fromName, toName], routeIndex) => {
+      const from = byName.get(fromName);
+      const to = byName.get(toName);
+      if (!from || !to) return;
+
+      const positions = buildFlowArcPoints([from.lon, from.lat], [to.lon, to.lat]).map(
+        ([lon, lat, height]) => cesium.Cartesian3.fromDegrees(lon, lat, height)
+      );
+
+      const entity = viewer.entities.add({
+        properties: { kind: 'flow' },
+        polyline: {
+          positions,
+          width: 5,
+          material: createFlowArcMaterialProperty(cesium, {
+            // 每条线路错开相位，避免所有弧线同时高亮
+            phase: (routeIndex / FLOW_ROUTES.length) * 2.0,
+          }),
+          // 采样点已经带高度，按直线段连起来即可，不要再让 Cesium 重算测地线
+          arcType: cesium.ArcType.NONE,
+        },
+      });
+      entity.show = showFlows.value;
+      created.push(entity);
+    });
+
+    flowEntities = created;
+  }
+
   function bindClick() {
     clickHandler = new cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     clickHandler.setInputAction((movement) => {
       const picked = viewer.scene.pick(movement.position);
       const entity = picked?.id;
+      const kind = readProperty(entity, 'kind');
+      // 点在流向弧线、柱体顶边、分析标签等辅助要素上不应清空当前省份选中
+      if (
+        entity &&
+        (kind === 'flow' ||
+          kind === 'column-edge' ||
+          kind === 'analysis-edge' ||
+          kind === 'analysis-label')
+      ) {
+        return;
+      }
+      // 点击分析覆盖柱体：显示该碎片的省份、覆盖面积与占比
+      if (entity && analysisInfoById.has(String(entity.id))) {
+        pickedCoverage.value = analysisInfoById.get(String(entity.id));
+        return;
+      }
+      pickedCoverage.value = null;
       const name = readProperty(entity, 'name');
       if (!entity || !name) {
         clearSelection();
@@ -385,25 +584,238 @@
     }, cesium.ScreenSpaceEventType.LEFT_CLICK);
   }
 
+  function clearAnalysisEdges() {
+    if (viewer && cesium) {
+      analysisEdgeEntities.forEach((entity) => viewer.entities.remove(entity));
+    }
+    analysisEdgeEntities = [];
+  }
+
+  function cancelAnalysisAnimation() {
+    if (analysisAnimationFrame) {
+      cancelAnimationFrame(analysisAnimationFrame);
+      analysisAnimationFrame = 0;
+    }
+  }
+
+  /** 柱体/缓冲体从地面平滑长到目标高度；顶边与标签在生长完成后显示 */
+  function animateAnalysisGrowth(targets, revealEntities = []) {
+    cancelAnalysisAnimation();
+    const revealAll = () => {
+      revealEntities.forEach((entity) => {
+        entity.show = true;
+      });
+    };
+    if (!targets.length) {
+      revealAll();
+      return;
+    }
+
+    const startedAt = performance.now();
+    const step = (now) => {
+      if (!viewer || !cesium) {
+        analysisAnimationFrame = 0;
+        return;
+      }
+      const progress = Math.min(1, (now - startedAt) / ANALYSIS_GROW_MS);
+      const ease = easeOutCubic(progress);
+      targets.forEach(({ polygon, height }) => {
+        polygon.extrudedHeight = Math.max(1, height * ease);
+      });
+      if (progress < 1) {
+        analysisAnimationFrame = requestAnimationFrame(step);
+      } else {
+        analysisAnimationFrame = 0;
+        targets.forEach(({ polygon, height }) => {
+          polygon.extrudedHeight = height;
+        });
+        revealAll();
+      }
+    };
+
+    targets.forEach(({ polygon }) => {
+      polygon.extrudedHeight = 1;
+    });
+    analysisAnimationFrame = requestAnimationFrame(step);
+  }
+
+  /** 分析结果的 3D 表达：缓冲范围半透明体，覆盖碎片按省份着色并拉伸，带顶部标签与生长动画 */
   async function applyAnalysisOverlay() {
     if (!viewer || !cesium) return;
+    cancelAnalysisAnimation();
     if (analysisDataSource) {
       viewer.dataSources.remove(analysisDataSource, true);
       analysisDataSource = null;
     }
+    if (analysisBufferDataSource) {
+      viewer.dataSources.remove(analysisBufferDataSource, true);
+      analysisBufferDataSource = null;
+    }
+    clearAnalysisEdges();
+    analysisInfoById = new Map();
+    pickedCoverage.value = null;
 
     const collection = props.analysisOverlay;
-    if (!collection?.features?.length) return;
+    const overlayFeatures = collection?.features ?? [];
+    const bufferFeatures = collection?.bufferFeatures ?? [];
+    if (!overlayFeatures.length && !bufferFeatures.length) return;
 
-    const dataSource = await cesium.GeoJsonDataSource.load(collection, {
-      stroke: cesium.Color.fromCssColorString('#f97316'),
-      fill: cesium.Color.fromCssColorString('#f97316').withAlpha(0.4),
-      strokeWidth: 2,
-    });
-    if (!viewer) return;
-    analysisDataSource = dataSource;
-    viewer.dataSources.add(dataSource);
-    viewer.flyTo(dataSource, { duration: 1.2 });
+    const growthTargets = [];
+    const revealEntities = [];
+    let flyTarget = null;
+
+    /** 取多边形外环（含 MultiPolygon） */
+    const exteriorRings = (geometry) => {
+      const polygons =
+        geometry?.type === 'Polygon'
+          ? [geometry.coordinates]
+          : geometry?.type === 'MultiPolygon'
+            ? geometry.coordinates
+            : [];
+      return polygons.map((polygon) => polygon?.[0]).filter((ring) => ring?.length);
+    };
+
+    /** 顶边/标签等辅助要素先隐藏，等柱体生长完成后再显示 */
+    const addRevealEntity = (options) => {
+      const entity = viewer.entities.add(options);
+      entity.show = false;
+      analysisEdgeEntities.push(entity);
+      revealEntities.push(entity);
+      return entity;
+    };
+
+    if (bufferFeatures.length) {
+      const bufferSource = await cesium.GeoJsonDataSource.load(
+        { type: 'FeatureCollection', features: bufferFeatures },
+        {
+          stroke: cesium.Color.fromCssColorString('#f59e0b'),
+          fill: cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.12),
+          strokeWidth: 1.5,
+        }
+      );
+      if (!viewer) return;
+      analysisBufferDataSource = bufferSource;
+      viewer.dataSources.add(bufferSource);
+
+      const bufferColor = cesium.Color.fromCssColorString('#f59e0b');
+      const bufferHeightById = new Map();
+      bufferSource.entities.values.forEach((entity) => {
+        if (!entity.polygon) return;
+        const height = bufferHeightForDistance(readProperty(entity, 'bufferDistance'));
+        bufferHeightById.set(String(entity.id), height);
+        entity.polygon.outline = false;
+        entity.polygon.material = new cesium.ColorMaterialProperty(bufferColor.withAlpha(0.12));
+        growthTargets.push({ polygon: entity.polygon, height });
+      });
+
+      // 缓冲体顶边描边
+      const bufferEdgeMaterial = new cesium.ColorMaterialProperty(
+        cesium.Color.fromCssColorString('#fbbf24').withAlpha(0.95)
+      );
+      bufferFeatures.forEach((feature, index) => {
+        const id = String(feature.id ?? index);
+        const height =
+          bufferHeightById.get(id) ?? bufferHeightForDistance(feature.properties?.bufferDistance);
+        exteriorRings(feature.geometry).forEach((ring) => {
+          addRevealEntity({
+            properties: { kind: 'analysis-edge' },
+            polyline: {
+              positions: ring.map(([lon, lat]) =>
+                cesium.Cartesian3.fromDegrees(lon, lat, height + 100)
+              ),
+              width: 2,
+              material: bufferEdgeMaterial,
+              arcType: cesium.ArcType.NONE,
+            },
+          });
+        });
+      });
+
+      flyTarget = bufferSource;
+    }
+
+    if (overlayFeatures.length) {
+      const overlaySource = await cesium.GeoJsonDataSource.load(
+        { type: 'FeatureCollection', features: overlayFeatures },
+        {
+          stroke: cesium.Color.fromCssColorString('#f97316'),
+          fill: cesium.Color.fromCssColorString('#f97316').withAlpha(0.42),
+          strokeWidth: 2,
+        }
+      );
+      if (!viewer) return;
+      analysisDataSource = overlaySource;
+      viewer.dataSources.add(overlaySource);
+
+      const { entries, topIds } = buildCoverageEntries(overlayFeatures);
+      const entryById = new Map(entries.map((entry) => [entry.id, entry]));
+      const featureById = new Map(
+        overlayFeatures.map((feature, index) => [String(feature.id ?? index), feature])
+      );
+
+      overlaySource.entities.values.forEach((entity) => {
+        if (!entity.polygon) return;
+        const entry = entryById.get(String(entity.id));
+        if (!entry) return;
+        entity.polygon.outline = false;
+        entity.polygon.material = new cesium.ColorMaterialProperty(
+          cesium.Color.fromCssColorString(entry.color).withAlpha(0.86)
+        );
+        growthTargets.push({ polygon: entity.polygon, height: entry.height });
+        analysisInfoById.set(String(entity.id), {
+          name: entry.name,
+          areaText: entry.areaText,
+          percent: entry.percent,
+        });
+      });
+
+      // 碎片顶边折线 + 面积前 N 的顶部标签
+      const edgeMaterial = new cesium.ColorMaterialProperty(
+        cesium.Color.fromCssColorString('#111827').withAlpha(0.85)
+      );
+      entries.forEach((entry) => {
+        const feature = featureById.get(entry.id);
+        if (!feature) return;
+
+        exteriorRings(feature.geometry).forEach((ring) => {
+          addRevealEntity({
+            properties: { kind: 'analysis-edge' },
+            polyline: {
+              positions: ring.map(([lon, lat]) =>
+                cesium.Cartesian3.fromDegrees(lon, lat, entry.height + 100)
+              ),
+              width: 1.8,
+              material: edgeMaterial,
+              arcType: cesium.ArcType.NONE,
+            },
+          });
+        });
+
+        if (!topIds.has(entry.id)) return;
+        const center = centroidOfGeometry(feature.geometry);
+        if (!center) return;
+        addRevealEntity({
+          properties: { kind: 'analysis-label' },
+          position: cesium.Cartesian3.fromDegrees(center[0], center[1], entry.height + 5000),
+          label: {
+            text: entry.label,
+            font: '600 14px "Microsoft YaHei", sans-serif',
+            fillColor: cesium.Color.WHITE,
+            outlineColor: cesium.Color.fromCssColorString('#0f172a'),
+            outlineWidth: 3,
+            style: cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new cesium.Cartesian2(0, -10),
+            verticalOrigin: cesium.VerticalOrigin.BOTTOM,
+            distanceDisplayCondition: new cesium.DistanceDisplayCondition(0, 6000000),
+          },
+        });
+      });
+
+      flyTarget = overlaySource;
+    }
+
+    animateAnalysisGrowth(growthTargets, revealEntities);
+    if (flyTarget) viewer.flyTo(flyTarget, { duration: 1.2 });
   }
 
   async function mountGlobe() {
@@ -421,7 +833,14 @@
       fullscreenButton: false,
       infoBox: false,
       selectionIndicator: false,
+      // Cesium 默认按 CSS 像素渲染，会忽略 window.devicePixelRatio；
+      // 高分屏/系统缩放场景下会导致文字与折线发虚，这里改为按设备像素比渲染
+      useBrowserRecommendedResolution: false,
     });
+    // 最高按 2 倍像素比渲染，兼顾清晰度与高倍屏性能
+    const deviceRatio = window.devicePixelRatio || 1;
+    viewer.resolutionScale = Math.min(1, 2 / deviceRatio);
+    onVisibilityChange();
 
     applyBaseImagery();
     viewer.camera.setView({
@@ -440,6 +859,7 @@
     transportLayer.show = showRoads.value;
 
     addCities();
+    addFlowArcs();
     bindClick();
 
     if (props.features.length) {
@@ -454,10 +874,14 @@
       if (!viewer) return;
       viewer.dataSources.add(provinceDataSource);
       applyProvinceStyle();
+      applyColumnExtrusion();
       addProvinceLabels();
     }
 
-    if (props.analysisOverlay?.features?.length) {
+    if (
+      props.analysisOverlay?.features?.length ||
+      props.analysisOverlay?.bufferFeatures?.length
+    ) {
       await applyAnalysisOverlay();
     } else if (props.selectedId != null) {
       applySelectionFromParent();
@@ -481,6 +905,17 @@
     if (transportLayer) transportLayer.show = visible;
   });
 
+  watch(showColumns, () => {
+    applyProvinceStyle();
+    applyColumnExtrusion();
+  });
+
+  watch(showFlows, (visible) => {
+    flowEntities.forEach((entity) => {
+      entity.show = visible;
+    });
+  });
+
   watch(
     () => props.basemapId,
     () => applyBaseImagery()
@@ -496,10 +931,21 @@
     () => applyAnalysisOverlay()
   );
 
+  /** 切到后台标签页时暂停 Cesium 渲染循环，回到前台恢复 */
+  function onVisibilityChange() {
+    if (!viewer) return;
+    viewer.useDefaultRenderLoop = document.visibilityState !== 'hidden';
+  }
+
   onMounted(() => {
-    mountGlobe().catch((err) => {
-      error.value = err?.message || '地球加载失败';
-    });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    mountGlobe()
+      .catch((err) => {
+        error.value = err?.message || '地球加载失败';
+      })
+      .finally(() => {
+        loading.value = false;
+      });
 
     if (typeof ResizeObserver === 'function' && containerRef.value) {
       resizeObserver = new ResizeObserver(() => viewer?.resize());
@@ -508,6 +954,7 @@
   });
 
   onBeforeUnmount(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     resizeObserver?.disconnect();
     resizeObserver = null;
 
@@ -516,12 +963,18 @@
       clickHandler = null;
     }
 
+    cancelAnalysisAnimation();
     cityEntities = [];
     provinceLabelEntities = [];
+    flowEntities = [];
+    columnEdgeEntities = [];
+    analysisEdgeEntities = [];
+    analysisInfoById = new Map();
     baseLayer = null;
     transportLayer = null;
     provinceDataSource = null;
     analysisDataSource = null;
+    analysisBufferDataSource = null;
     highlighted = null;
     highlightedMaterial = null;
 
@@ -545,6 +998,34 @@
   .globe-view__canvas {
     position: absolute;
     inset: 0;
+  }
+
+  .globe-view__loading {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(5, 11, 20, 0.78);
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+
+  .globe-view__spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgba(125, 211, 252, 0.3);
+    border-top-color: #7dd3fc;
+    border-radius: 50%;
+    animation: globe-spin 0.8s linear infinite;
+  }
+
+  @keyframes globe-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .globe-view :deep(.cesium-viewer),
@@ -601,6 +1082,15 @@
     border-top: 1px solid rgba(148, 163, 184, 0.25);
     font-size: 12px;
     color: #f8fafc;
+  }
+
+  .globe-view__coverage {
+    margin: 8px 0 0;
+    padding-top: 6px;
+    border-top: 1px solid rgba(148, 163, 184, 0.25);
+    font-size: 12px;
+    line-height: 17px;
+    color: #fed7aa;
   }
 
   .globe-view__tip {

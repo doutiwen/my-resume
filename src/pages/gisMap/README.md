@@ -4,9 +4,10 @@
 演示入口：`/gisMap`（首页太阳系的「木星」进入）。
 
 能力清单：34 个省级面分级设色（测地面积）、要素拾取与选中高亮、经纬度双向换算、
-投影切换（4326 / 3857）、图例联动、底图切换（含注记层）、坐标定位/拾取、
+投影切换（4326 / 3857）、图例联动、底图切换（卫星/街道/地形/浅色，含注记层）、坐标定位/拾取、
 五类绘制、测距测面、卷帘对比、标注（本地持久化）、出图（A4/A3 · 横纵向 · 比例尺 · 图例）、
-客户端空间分析（查询 → 缓冲 → 叠加 → 聚合，Worker 执行）。
+客户端空间分析（查询 → 缓冲 → 叠加 → 聚合，Worker 执行）、
+地图 / 地球 / 全景三视图（Cesium 地球底图同步、3D 柱体、高抛流光弧线、分析结果 3D 表达）。
 
 ---
 
@@ -29,9 +30,14 @@ src/pages/gisMap/
     │   ├── index/            R-tree / 格网索引 + 统一工厂
     │   ├── operators/        buffer / query / overlay / aggregate / pipeline
     │   └── worker/           协议、Worker 处理器、主线程客户端
-    ├── demo/                 演示页专属：geojson 装配、分级设色、假底图
+    ├── globe/                Cesium 地球视图（镜像）+ globeMath / flowArcMaterial / analysisSymbology / deviceCapability
+    ├── panorama/             three.js 全景原理演示
+    ├── demo/                 演示页专属：geojson 装配、分级设色、底图数据
     └── data/                 省级边界数据
 ```
+
+另：`scripts/copy-cesium.mjs` 在 `predev` / `prebuild` 时把 Cesium 运行时复制到 `public/cesium`；
+`public/cesium` 已加入 `.gitignore`，部署前必须执行 `npm run build` 生成。
 
 依赖方向是单向的：`index.vue → widgets / ToolTik → analysis`，反向不允许。
 `analysis` 与 `kernel` 之间互不依赖，工具层可以同时用两者。
@@ -61,10 +67,11 @@ src/pages/gisMap/
                 └───────────────────┘   └───────────────────┘
 ```
 
-两条硬约束：
+三条硬约束：
 
 1. **坐标对外一律经纬度**。投影转换只发生在 `kernel/openlayers/projection.js` 里，挂件与工具不需要知道当前是 4326 还是 3857。
 2. **组件不 import 任何引擎包**。样式、图层、交互全部用描述对象表达，由内核翻译。
+3. **三视图隔离**：`common/globe` 与 `common/panorama` 由页面异步加载，地球只做视图镜像（消费 `selected-id` / `analysis-overlay` 等 props 并回写 `select`），不复制 2D 工具；切走即销毁 Cesium viewer。
 
 ---
 
@@ -108,8 +115,9 @@ const kernel = createKernel({ kernel: 'openlayers', container, projection: 'EPSG
 
 ## 4. 内核实现要点（`kernel/openlayers/`）
 
-**投影**：默认 EPSG:4326。原模块是 wkid 4490，与 4326 数值等价，GeoJSON 零转换；
-切 3857 时要素在 `readFeatures` 里重投影，对外仍然收发经纬度。
+**投影**：内核默认 EPSG:4326（原模块 wkid 4490，与 4326 数值等价，GeoJSON 零转换）；
+演示页默认以 EPSG:3857 + 卫星影像启动，可随时切换 4326。卫星/街道/地形均为 3857 瓦片，
+4326 视图下由 OpenLayers 自动重投影。切投影时页面重建内核，并保留选中的省份、测量结果与草图。
 
 **图层收敛**：原模块 16 种图层类型 → 4 类 source：
 
@@ -143,15 +151,27 @@ const kernel = createKernel({ kernel: 'openlayers', container, projection: 'EPSG
 
 所有工具只依赖内核契约，用 props 收 `kernel`，用 `watch(() => props.kernel)` 绑定/解绑，
 投影切换导致内核重建时自动重挂图层。
+工具互斥由 `common/toolRegistry.js` 管理（草图/测距/测面/标注/坐标拾取同一时刻只占一个左键）；
+工具浮层由 `common/panelRegistry.js` 管理（同一时刻只展开一个浮层）。
 
 | 工具 | 实现要点 |
 | --- | --- |
-| `Draw` | 5 类几何 → OL Draw 的映射（矩形用「圆 + createBox」实现），只负责会话生命周期 |
-| `Measure` | 绘制几何交给 `analysis/geo/geodesic` 算测地长度/面积，与引擎无关 |
+| `Draw` | 5 类几何 → OL Draw 的映射（矩形用「圆 + createBox」实现）；圆在 `drawend` 时按视图像素半径采样为 `Polygon`（32 ~ 128 段），统一输出经纬度 `Polygon`；草图由工具层保留 GeoJSON，切投影重建内核后重绘 |
+| `Measure` | 绘制几何交给 `analysis/geo/geodesic` 算测地长度/面积；测距/测面各用一层（`measure:distance` / `measure:area`）；面板向工具栏右侧展开，收起保留结果且可用计数角标重新展开 |
 | `MapSwipe` | 拖动比例 → `setLayerClip({side, ratio})`，左右两个图层各裁一半 |
 | `MapSign` | 标记存 localStorage；编辑气泡用 `lonLatToScreen` 定位、订阅 `viewchange` 跟随；**每放一个点都要重建绘制会话**，因为图层被重建后旧会话持有的是已废弃的 source |
 | `MapPrint` | 版面全部 Canvas 2D 绘制（不引 html2canvas / dom-to-image）；图幅按 cover 等比裁切不变形；比例尺分母 = 地面米数 ÷ 纸面米数，纸面米数由图幅像素按 96dpi 折算；比例尺条取 1/2/5×10ⁿ 的整数米 |
-| `Analysis` | 见下一节 |
+| `Analysis` | 见下一节；分析完成后把交集碎片与缓冲范围一起交给地球做 3D 展示 |
+
+### 三视图与地球（`common/globe/`、`common/panorama/`）
+
+- 顶部「地图 / 地球 / 全景」切换：二维容器用 `visibility` 隐藏，保留 OL 实例；地球懒加载 Cesium，切走即销毁 viewer。
+- **Cesium 不通过 `vite-plugin-cesium` 引入**：`scripts/copy-cesium.mjs` 在 `predev` / `prebuild` 把运行时资源复制到 `public/cesium`，地球组件进入模式时才动态插入 `/cesium/Cesium.js` 与 widgets 样式。
+- 地球作为二维的**视图镜像**：底图同步（卫星/街道/地形/浅色）、五级分位数设色、选中省份双向联动与 `flyTo`、城市/省名/路网开关。
+- 3D 展示：省份按面积平方根拉伸的 3D 柱体（500 km 上限，顶面折线勾边）、12 条主要城市间的高抛流光弧线（自定义 GLSL 材质：紫→霓虹粉渐变 + 沿弧线移动亮头拖尾）。
+- 分析结果 3D 深化：缓冲范围按 `bufferDistance` 拉成低矮半透明琥珀体；覆盖碎片按省份分配暖色板并拉伸成柱体，前 3 名带顶部标签；柱体/缓冲体带 550ms 生长动画；点击柱体在面板显示省份、覆盖面积与占比。符号化规则在 `common/globe/analysisSymbology.js`（纯函数有单测）。
+- 性能与清晰度：进入前检测 WebGL2（不支持则留在二维并提示），低端设备先确认；初始化显示加载遮罩；后台标签页暂停 Cesium 渲染循环；Viewer 关闭 `useBrowserRecommendedResolution` 并按 `devicePixelRatio` 渲染（最高 2 倍像素比）保证文字与线条清晰。
+- 全景为 three.js 原理演示（程序化等距圆柱贴图 + 球体内壁），不依赖外部街景数据。
 
 ---
 
@@ -206,12 +226,12 @@ client.run(steps, { source: { features, count } });
 ## 7. 测试与验证
 
 ```bash
-npm test            # vitest run，26 个文件 / 231 个用例
-npx vite build      # 产物里 analysis.worker-*.js 是独立 chunk（turf 只在这一个包里）
+npm test            # vitest run，当前 65 个文件 / 524 个用例
+npm run build       # 生产构建（prebuild 自动同步 Cesium 资源到 public/cesium）
 npm run dev         # 8088 端口起页面，浏览器验证交互
 ```
 
-测试用字母分组编号，覆盖到可以脱离浏览器验证的部分：
+测试用分组编号，覆盖到可以脱离浏览器验证的部分：
 
 | 组 | 范围 |
 | --- | --- |
@@ -221,10 +241,15 @@ npm run dev         # 8088 端口起页面，浏览器验证交互
 | W | 出图版式（纸张、cover 裁切、比例尺、占比） |
 | X | 分析链（三段编排 + **用真实算子在本机跑通整条链**、Proxy 克隆） |
 | Y | 测量计算与格式化 |
+| Draw 组 | 绘制几何归一化（圆采样为 `Polygon`、分段数边界、3857 → 4326 写出） |
+| Z | 地球展示量算（柱体高度缩放、高抛弧线端点/弧顶/高度钳制） |
+| 分析组 | 分析结果 3D 符号化（分省配色、占比标签、柱高、缓冲体高度、缓动） |
+| 设备组 | WebGL2 支持检测、低端设备判断 |
 | 其余 | geo / index / operators 各自的分组用例 |
 
 浏览器侧只验证「离不开 DOM / WebGL / Worker 的部分」：图层渲染、投影切换后位置一致、
-卷帘拖拽、气泡跟随、出图预览、分析结果上图与面板数值。
+卷帘拖拽、气泡跟随、出图预览、分析结果上图与面板数值、三视图切换与地球展示。
+地球部分在无头浏览器中受节流限制无法截图，视觉细节需在真实浏览器中人工确认。
 
 ---
 
@@ -237,3 +262,5 @@ npm run dev         # 8088 端口起页面，浏览器验证交互
 - **加图层类型**：先在 `LayerSpec.kind` 里找到对应 source 类别，再在 `openlayers/layers.js`
   的 `createLayerFromSpec` 分支里实现；暂不支持的显式抛错，不要静默返回空图层。
 - **换内核**：实现同一套契约后 `registerKernel('cesium', factory)`，页面只改 `createKernel({ kernel })` 一处。
+- **扩展地球展示**：纯计算/规则放 `common/globe/` 下的纯函数模块（`globeMath.js`、`analysisSymbology.js`、`deviceCapability.js`），
+  含 Cesium 材质的放 `flowArcMaterial.js`；这样规则可单测，组件只负责实体装配与生命周期。

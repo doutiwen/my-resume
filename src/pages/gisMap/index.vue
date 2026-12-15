@@ -54,8 +54,8 @@
       <Measure :kernel="kernel" type="area" @complete="onMeasure" />
     </ToolTik>
 
-    <!-- 左下：图例（与分级设色共用同一套分档） -->
-    <Legend class="gis-demo__legend" :groups="legendGroups" :default-open="!compact" />
+    <!-- 左下：图例（默认收起成入口按钮，与分级设色共用同一套分档） -->
+    <Legend class="gis-demo__legend" :groups="legendGroups" :default-open="false" />
 
     <!-- 右上：视图与图层控制 -->
     <section class="panel control">
@@ -79,6 +79,17 @@
             3857
           </button>
         </div>
+      </div>
+
+      <div class="row">
+        <span class="row-label">底图</span>
+        <BasemapControl
+          :kernel="kernel"
+          :data="basemaps"
+          active-id="satellite"
+          inline
+          @change="onBasemapChange"
+        />
       </div>
 
       <div class="row">
@@ -138,15 +149,8 @@
       @clear="onAnalysisClear"
     />
 
-    <!-- 右下：缩放与底图 -->
+    <!-- 右下：缩放 -->
     <Zoom class="gis-demo__zoom" :kernel="kernel" :extent="dataExtent" />
-    <BasemapControl
-      class="gis-demo__basemap"
-      :kernel="kernel"
-      :data="basemaps"
-      active-id="satellite"
-      @change="onBasemapChange"
-    />
 
     <!-- 在线底图的版权署名 -->
     <p v-if="attributionText" class="gis-demo__attribution">{{ attributionText }}</p>
@@ -174,10 +178,19 @@
         :key="item.id"
         type="button"
         :class="{ active: viewMode === item.id }"
-        @click="viewMode = item.id"
+        @click="selectViewMode(item.id)"
       >
         {{ item.label }}
       </button>
+    </div>
+
+    <div v-if="viewPrompt" class="gis-demo__prompt" role="alert">
+      <span class="prompt-text">{{ viewPrompt.text }}</span>
+      <template v-if="viewPrompt.type === 'confirm'">
+        <button type="button" class="prompt-btn primary" @click="confirmGlobe">仍然进入</button>
+        <button type="button" class="prompt-btn" @click="viewPrompt = null">留在二维</button>
+      </template>
+      <button v-else type="button" class="prompt-btn" @click="viewPrompt = null">知道了</button>
     </div>
   </div>
 </template>
@@ -208,6 +221,7 @@
   import { computeExtent, loadProvinceFeatures } from './common/demo/useGeoJson.js';
   import { geodesicArea } from './common/analysis/geo/geodesic.js';
   import { closeActivePanel } from './common/panelRegistry.js';
+  import { isLowEndDevice, supportsWebGL2 } from './common/globe/deviceCapability.js';
 
   // 地球/全景只在切换时加载，避免首屏引入 Cesium 与 three 全景代码
   const GlobeView = defineAsyncComponent(() => import('./common/globe/index.vue'));
@@ -231,6 +245,51 @@
   // 默认使用卫星影像底图（视图同步为 3857）
   const basemapId = ref('satellite');
   const viewMode = ref('map');
+  /** 切换视图前的提示：不支持 WebGL2 的提醒，或低端设备进入地球前的确认 */
+  const viewPrompt = ref(null);
+  let promptTimer = 0;
+
+  function showViewNotice(text) {
+    viewPrompt.value = { type: 'notice', text };
+    if (promptTimer) clearTimeout(promptTimer);
+    promptTimer = setTimeout(() => {
+      promptTimer = 0;
+      if (viewPrompt.value?.type === 'notice') viewPrompt.value = null;
+    }, 3600);
+  }
+
+  /** 切换视图模式：低端设备经确认后才加载 Cesium，不支持 WebGL2 直接留在二维 */
+  function selectViewMode(id) {
+    if (id === viewMode.value) return;
+    if (id === 'globe') {
+      if (!supportsWebGL2()) {
+        showViewNotice('当前浏览器不支持 WebGL2，无法加载 3D 地球');
+        return;
+      }
+      if (isLowEndDevice()) {
+        viewPrompt.value = {
+          type: 'confirm',
+          text: '检测到设备性能较低，加载 3D 地球可能较卡顿，是否继续？',
+        };
+        return;
+      }
+    }
+    if (promptTimer) {
+      clearTimeout(promptTimer);
+      promptTimer = 0;
+    }
+    viewPrompt.value = null;
+    viewMode.value = id;
+  }
+
+  function confirmGlobe() {
+    if (promptTimer) {
+      clearTimeout(promptTimer);
+      promptTimer = 0;
+    }
+    viewPrompt.value = null;
+    viewMode.value = 'globe';
+  }
 
   const mapRef = ref(null);
   const kernel = shallowRef(null);
@@ -242,8 +301,6 @@
   const swipeOn = ref(false);
   // 卫星影像底图下默认降低填充不透明度，让影像透出来
   const opacity = ref(0.72);
-  /** 小屏下让图例默认收起，只保留入口按钮 */
-  const compact = ref(false);
 
   const coordText = ref('—');
   /** 坐标读数用 rAF 合帧，避免每次 pointermove 都触发面板重渲染 */
@@ -394,12 +451,14 @@
     selectProvinceById(payload.id);
   }
 
-  /** 分析完成：把交集结果交给地球展示 */
+  /** 分析完成：把交集碎片与缓冲范围一起交给地球做 3D 展示 */
   function onAnalysisComplete(payload) {
     const features = payload?.overlayFeatures ?? [];
-    analysisResult.value = features.length
-      ? { type: 'FeatureCollection', features }
-      : null;
+    const bufferFeatures = payload?.bufferFeatures ?? [];
+    analysisResult.value =
+      features.length || bufferFeatures.length
+        ? { type: 'FeatureCollection', features, bufferFeatures }
+        : null;
   }
 
   function onAnalysisClear() {
@@ -409,7 +468,7 @@
   /** 绘制完成后，把面作为空间分析对象 */
   function onSketchComplete(payload) {
     const geometry = payload?.geometry;
-    // 圆在 GeoJSON 里是空 GeometryCollection，暂不作为分析对象
+    // 圆与矩形已由内核采样成 Polygon，点、线不参与分析
     if (geometry?.type !== 'Polygon') return;
 
     clearSelectedFeature();
@@ -466,7 +525,8 @@
         feature.set('selected', true);
         feature.changed();
         selectedFeature = feature;
-      } else {
+      } else if (selected.value?.kind !== 'sketch') {
+        // 草图选择保留：几何本身是经纬度 GeoJSON，子组件会在新内核上重绘草图
         selected.value = null;
       }
     }
@@ -541,12 +601,6 @@
     measureText.value = result?.detail ? `${result.text}（${result.detail}）` : result?.text ?? '—';
   }
 
-  /** 小屏断点：图例默认收起 */
-  let compactQuery = null;
-  function onCompactChange(event) {
-    compact.value = event.matches;
-  }
-
   /** Esc 收起当前工具浮层；输入框内的 Esc 交给输入框自己处理 */
   function onGlobalKeydown(event) {
     if (event.key !== 'Escape') return;
@@ -556,11 +610,6 @@
   }
 
   onMounted(() => {
-    if (typeof window.matchMedia === 'function') {
-      compactQuery = window.matchMedia('(max-width: 640px)');
-      compact.value = compactQuery.matches;
-      compactQuery.addEventListener?.('change', onCompactChange);
-    }
     window.addEventListener('keydown', onGlobalKeydown);
 
     provinces.value = loadProvinceFeatures();
@@ -582,8 +631,10 @@
 
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onGlobalKeydown);
-    compactQuery?.removeEventListener?.('change', onCompactChange);
-    compactQuery = null;
+    if (promptTimer) {
+      clearTimeout(promptTimer);
+      promptTimer = 0;
+    }
     cancelCoordFrame();
     kernel.value?.destroy();
     kernel.value = null;
@@ -643,6 +694,42 @@
     background: #0fdc78;
     color: #004d26;
     font-weight: 600;
+  }
+
+  .gis-demo__prompt {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    z-index: 31;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 32px);
+    padding: 6px 10px;
+    border: 1px solid #fcd34d;
+    border-radius: 10px;
+    background: #fffbeb;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+    transform: translateX(-50%);
+    font-size: 12px;
+    color: #92400e;
+  }
+
+  .prompt-btn {
+    flex: 0 0 auto;
+    padding: 3px 8px;
+    border: 1px solid #f59e0b;
+    border-radius: 6px;
+    background: #ffffff;
+    font-size: 11px;
+    color: #b45309;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .prompt-btn.primary {
+    background: #f59e0b;
+    color: #ffffff;
   }
 
   .panel {
@@ -767,8 +854,7 @@
   .gis-demo__pickup,
   .gis-demo__toolkit,
   .gis-demo__legend,
-  .gis-demo__zoom,
-  .gis-demo__basemap {
+  .gis-demo__zoom {
     position: absolute;
     z-index: 10;
   }
@@ -795,15 +881,10 @@
     bottom: 60px;
   }
 
-  /* 右下角自下而上：出图触发、缩放、底图 */
+  /* 右下角：缩放 */
   .gis-demo__zoom {
     right: 16px;
     bottom: 64px;
-  }
-
-  .gis-demo__basemap {
-    right: 16px;
-    bottom: 216px;
   }
 
   .gis-demo__attribution {

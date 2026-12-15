@@ -4,6 +4,7 @@
       type="button"
       :class="['trigger', active && 'is-active']"
       :style="style"
+      :title="active ? '结束测量' : `开始${label}`"
       @click="toggleMeasure"
     >
       <slot name="icon">
@@ -19,7 +20,18 @@
         </svg>
       </slot>
       <span class="trigger-name">{{ label }}</span>
-      <span v-if="results.length" class="trigger-count">{{ results.length }}</span>
+    </button>
+
+    <!-- 面板收起后，结果计数保留为可点击的小角标，避免重新进入绘制才能看结果 -->
+    <button
+      v-if="results.length && !panelVisible"
+      type="button"
+      class="trigger-count"
+      :title="`查看${label}结果`"
+      :aria-label="`查看${label}结果（${results.length} 条）`"
+      @click="openPanel"
+    >
+      {{ results.length }}
     </button>
 
     <div v-if="panelVisible" class="panel" role="dialog" :aria-label="label">
@@ -27,7 +39,13 @@
         <span class="panel-title">{{ label }}</span>
         <button v-if="active" type="button" class="text-btn" @click="stopDraw">结束</button>
         <button type="button" class="text-btn" @click="clearAll">清除</button>
-        <button type="button" class="close-btn" title="关闭" aria-label="关闭测量面板" @click="close">
+        <button
+          type="button"
+          class="close-btn"
+          title="收起（保留测量结果）"
+          aria-label="收起测量面板"
+          @click="close"
+        >
           ×
         </button>
       </header>
@@ -179,6 +197,12 @@
     panelVisible.value = false;
   }
 
+  /** 收起状态下点击角标：重新展开面板查看已有结果，不自动开始绘制 */
+  function openPanel() {
+    claimPanel(MEASURE_LAYER_ID, hidePanel);
+    panelVisible.value = true;
+  }
+
   function clearAll() {
     // 先结束会话，避免绘制会话仍指向即将被替换的图层 source
     stopDraw();
@@ -187,9 +211,9 @@
     emits('remove', null);
   }
 
+  /** 收起面板：结束绘制但保留已有结果，不丢失量算数据 */
   function close() {
     stopDraw();
-    clearAll();
     hidePanel();
     emits('cancel');
   }
@@ -237,6 +261,7 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
+    width: 100%;
     min-width: 52px;
     padding: 5px 8px;
     border: 1px solid transparent;
@@ -259,21 +284,31 @@
   }
 
   .trigger-count {
-    min-width: 14px;
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 15px;
     padding: 0 4px;
+    border: none;
     border-radius: 999px;
     background: #f59e0b;
+    box-shadow: 0 2px 6px rgba(180, 83, 9, 0.35);
     font-size: 10px;
-    line-height: 14px;
+    line-height: 15px;
     color: #ffffff;
     text-align: center;
     font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .trigger-count:hover {
+    background: #d97706;
   }
 
   .panel {
     position: absolute;
-    top: 34px;
-    left: 0;
+    top: 0;
+    left: calc(100% + 12px);
     z-index: 20;
     width: 216px;
     border-radius: 10px;

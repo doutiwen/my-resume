@@ -111,6 +111,9 @@
 
   let drawTool = null;
   let offContextMenu = null;
+  /** 已完成的草图（经纬度 GeoJSON），切投影重建内核后据此重绘 */
+  let sketchFeatures = [];
+  let sketchSeq = 0;
 
   /** 草图图层：绘制结果实时写入这里 */
   function ensureSketchLayer() {
@@ -122,7 +125,7 @@
       id: SKETCH_LAYER_ID,
       kind: LayerKind.VECTOR,
       groupType: LayerGroupType.SKETCH,
-      features: [],
+      features: sketchFeatures.map((item) => ({ ...item })),
       style: {
         // 蓝色与分级设色的绿色底、分析结果的红色面区分明显
         fillColor: 'rgba(37, 99, 235, 0.16)',
@@ -147,6 +150,11 @@
     ensureSketchLayer();
     drawTool = createDrawTool({ kernel, layerId: SKETCH_LAYER_ID });
     drawTool.on('complete', (payload) => {
+      // 保留已完成的几何，投影切换重建内核后能原样重绘
+      if (payload?.geometry) {
+        sketchSeq += 1;
+        sketchFeatures.push({ id: `sketch-feature-${sketchSeq}`, geometry: payload.geometry });
+      }
       emits('drawComplete', payload);
     });
     // 右键结束绘制：左键仍负责落点 / 加点，两者互不冲突
@@ -201,6 +209,8 @@
 
   function clearSketch() {
     stopActive();
+    sketchFeatures = [];
+    sketchSeq = 0;
     ensureSketchLayer();
     emits('clear');
   }

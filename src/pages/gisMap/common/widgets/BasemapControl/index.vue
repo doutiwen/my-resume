@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootRef" class="basemap-control" :style="style">
+  <div ref="rootRef" :class="['basemap-control', { 'is-inline': inline }]" :style="style">
     <!-- 收起态：当前底图 + 堆叠阴影 -->
     <div class="stack">
       <span
@@ -20,6 +20,7 @@
         <img v-if="currentItem?.thumbnail" :src="currentItem.thumbnail" alt="" />
         <span v-else class="swatch" :style="{ background: currentItem?.color || '#e2e8f0' }"></span>
         <span class="name">{{ currentItem?.label || '底图' }}</span>
+        <span v-if="inline" class="caret" aria-hidden="true">▾</span>
       </button>
     </div>
 
@@ -84,6 +85,8 @@
     initChildId: { type: [String, Number], default: null },
     /** 底图是否可见 */
     baseVisible: { type: Boolean, default: true },
+    /** 内联模式：作为右上控制卡中的一行使用，弹层向下展开 */
+    inline: { type: Boolean, default: false },
     style: { type: Object, default: () => ({}) },
   });
 
@@ -265,6 +268,54 @@
   .basemap-control {
     display: inline-block;
     user-select: none;
+  }
+
+  /* 内联到控制卡：与外层 150px 按钮等宽，弹层向下展开 */
+  .basemap-control.is-inline {
+    position: relative;
+    display: block;
+    width: 150px;
+  }
+
+  .basemap-control.is-inline .stack-shadow {
+    display: none;
+  }
+
+  .basemap-control.is-inline .current {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 8px;
+  }
+
+  .basemap-control.is-inline .current img,
+  .basemap-control.is-inline .current .swatch {
+    flex: 0 0 auto;
+    width: 36px;
+    height: 24px;
+  }
+
+  .basemap-control.is-inline .name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    font-size: 12px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .basemap-control.is-inline .caret {
+    flex: 0 0 auto;
+    font-size: 10px;
+    color: #94a3b8;
+  }
+
+  .basemap-control.is-inline .panel {
+    top: calc(100% + 6px);
+    right: 0;
+    bottom: auto;
+    width: 200px;
   }
 
   .stack {
