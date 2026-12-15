@@ -1,14 +1,23 @@
 <template>
   <div class="map-legend">
     <!-- 收起状态：只留一个入口按钮 -->
-    <button v-if="!open" type="button" class="legend-trigger" :style="style" @click="toggle">
+    <button
+      v-if="!open"
+      type="button"
+      class="legend-trigger"
+      :style="style"
+      :aria-expanded="open"
+      @click="toggle"
+    >
       {{ title }}
     </button>
 
-    <section v-else class="legend-panel" :style="style">
+    <section v-else class="legend-panel" :style="style" role="region" aria-label="图例">
       <header class="legend-head">
         <span class="legend-title">{{ title }}</span>
-        <button type="button" class="legend-close" title="收起" @click="toggle">×</button>
+        <button type="button" class="legend-close" title="收起" aria-label="收起图例" @click="toggle">
+          ×
+        </button>
       </header>
 
       <div class="legend-body" :style="{ maxHeight: `${maxHeight}px` }">
@@ -24,7 +33,7 @@
 </template>
 
 <script setup>
-  import { computed, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import LegendItem from './LegendItem.vue';
 
   defineOptions({ name: 'com-widgets-legend' });
@@ -59,6 +68,17 @@
     open.value = !open.value;
     emits('toggle', open.value);
   }
+
+  /** Esc 收起图例；输入框内的 Esc 不拦截 */
+  function onKeydown(event) {
+    if (event.key !== 'Escape' || !open.value) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    toggle();
+  }
+
+  onMounted(() => window.addEventListener('keydown', onKeydown));
+  onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 </script>
 
 <style scoped>

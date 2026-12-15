@@ -1,6 +1,13 @@
 <template>
   <div class="map-swipe" ref="rootRef">
-    <div class="divider" :style="{ left: `${ratioPercent}%` }" @pointerdown="startDrag">
+    <div
+      class="divider"
+      :style="{ left: `${ratioPercent}%` }"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖拽调整卷帘对比位置"
+      @pointerdown="startDrag"
+    >
       <span class="handle" title="拖动对比">
         <span class="arrow">‹</span>
         <span class="arrow">›</span>

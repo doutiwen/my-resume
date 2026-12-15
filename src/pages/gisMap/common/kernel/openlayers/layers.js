@@ -107,7 +107,8 @@ function readFeatures(features, projection) {
 
 function createTileLayer(spec, context = {}) {
   const sourceType = spec.sourceType ?? 'xyz';
-  const projection = context.projection ?? ProjectionCode.EPSG_4326;
+  // 允许底图声明自己的原生投影（如卫星影像固定 3857），否则跟随视图投影
+  const projection = spec.projection ?? context.projection ?? ProjectionCode.EPSG_4326;
   let source;
 
   if (sourceType === 'xyz') {

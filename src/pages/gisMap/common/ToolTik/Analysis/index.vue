@@ -11,10 +11,12 @@
     </button>
 
     <!-- 右侧抽屉：分析是页面的主功能，打开时覆盖右侧控制卡 -->
-    <section v-else class="analysis-panel">
+    <section v-else class="analysis-panel" role="dialog" aria-label="空间分析">
       <header class="panel-head">
         <span class="panel-title">空间分析</span>
-        <button type="button" class="icon-btn" title="关闭" @click="closePanel">×</button>
+        <button type="button" class="icon-btn" title="关闭" aria-label="关闭分析面板" @click="closePanel">
+          ×
+        </button>
       </header>
 
       <p class="chain">查询 → 缓冲 → 叠加 → 聚合 · Worker 内执行</p>
@@ -25,7 +27,7 @@
           <span class="target-name">{{ selected.name }}</span>
           <span class="muted">{{ formatAreaKm2(selected.area) }}</span>
         </div>
-        <div v-else class="target muted">请先在地图上点击选中一个省份</div>
+        <div v-else class="target muted">请先选中一个省份，或在地图上绘制一个面</div>
       </div>
 
       <div class="field">
@@ -36,6 +38,7 @@
           :min="minDistance"
           :max="maxDistance"
           step="10000"
+          aria-label="缓冲半径"
         />
       </div>
 
@@ -48,6 +51,7 @@
         >
           {{ running ? '分析中…' : '执行分析' }}
         </button>
+        <button v-if="running" type="button" class="btn" @click="cancelRun">取消</button>
         <button type="button" class="btn" :disabled="!hasResult || running" @click="clearResult">
           清除结果
         </button>
@@ -97,7 +101,7 @@
         </div>
       </template>
 
-      <p v-else-if="!running" class="hint">选中省份后执行，结果会叠加到地图上</p>
+      <p v-else-if="!running" class="hint">选中省份或绘制一个面后执行，结果会叠加到地图上</p>
     </section>
   </div>
 </template>
@@ -105,6 +109,7 @@
 <script setup>
   import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import { LayerGroupType, LayerKind } from '../../kernel/index.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
   import { createAnalysisClient } from '../../analysis/worker/index.js';
   import {
     BUFFER_PRESETS,
@@ -119,6 +124,9 @@
   } from './analysisChain.js';
 
   defineOptions({ name: 'com-map-analysis' });
+
+  /** 与其它工具浮层互斥的标识 */
+  const PANEL_ID = 'analysis';
 
   const BUFFER_LAYER_ID = 'analysis:buffer';
   const OVERLAY_LAYER_ID = 'analysis:overlay';
@@ -169,19 +177,38 @@
 
   /** 长驻 Worker：init 只传一次几何，之后每次分析只传编排步骤 */
   let client = null;
+  /** 当前分析任务的取消句柄 */
+  let runController = null;
 
   function ensureClient() {
     if (!client) client = createAnalysisClient();
     return client;
   }
 
+  /** 取消正在跑的分析；abort 会通过协议通知 Worker 停止 */
+  function abortRun() {
+    runController?.abort();
+    runController = null;
+  }
+
   /** 数据集变了就重建线程，避免 Worker 里留着旧几何 */
   function resetClient() {
+    abortRun();
+    running.value = false;
     client?.terminate();
     client = null;
   }
 
   watch(() => props.features, resetClient);
+
+  // 切换分析对象后旧结果就失效了，直接清理，避免面板和地图对不上
+  watch(
+    () => props.selected?.id ?? null,
+    () => {
+      if (running.value) cancelRun();
+      if (result.value || rawLayers.value.buffer || rawLayers.value.overlay) clearResult();
+    }
+  );
 
   function drawResult(bufferLayer, overlayLayer) {
     const kernel = props.kernel;
@@ -232,9 +259,15 @@
 
   async function runAnalysis() {
     if (!props.selected?.geometry) {
-      error.value = '请先在地图上点击选中一个省份';
+      error.value = '请先选中一个省份，或在地图上绘制一个面';
       return;
     }
+
+    // 上一次还没结束就再次执行，先取消旧的，避免结果互相覆盖
+    abortRun();
+    const controller = new AbortController();
+    runController = controller;
+    const { signal } = controller;
 
     running.value = true;
     error.value = '';
@@ -249,29 +282,56 @@
       const instance = ensureClient();
       // 几何只传一次，之后每段只传编排步骤
       await instance.init(toFeaturePayload(props.features));
+      if (signal.aborted) return;
       progressTotal.value = 3;
 
-      // 第一段：查询 + 缓冲（起点是 Worker 里的数据集）
+      // 第一段：省级对象先查询再缓冲；绘制出来的面直接作为缓冲输入
       progressStep.value = 1;
+      const isSketch = props.selected?.kind === 'sketch';
+      const bufferRunOptions = { signal };
+      if (isSketch) {
+        bufferRunOptions.source = {
+          features: toFeaturePayload([
+            {
+              id: props.selected.id,
+              geometry: props.selected.geometry,
+              properties: { name: props.selected.name },
+            },
+          ]),
+          count: 1,
+        };
+      }
       const bufferLayer = (
-        await instance.run(createBufferSteps({ selected: props.selected, distance: distance.value }))
+        await instance.run(
+          createBufferSteps({
+            selected: props.selected,
+            distance: distance.value,
+            useSource: isSketch,
+          }),
+          bufferRunOptions
+        )
       ).data;
+      if (signal.aborted) return;
 
       // 第二段：缓冲面与省级面求交，起点显式换成全部省级面
       progressStep.value = 2;
       const overlayLayer = (
         await instance.run(createOverlaySteps({ bufferLayer }), {
           source: toFeaturePayload(props.features),
+          signal,
         })
       ).data;
+      if (signal.aborted) return;
 
       // 第三段：对交集碎片聚合，起点是上一段的碎片
       progressStep.value = 3;
       const table = (
         await instance.run(createAggregateSteps(), {
           source: toFeaturePayload(overlayLayer?.features ?? []),
+          signal,
         })
       ).data;
+      if (signal.aborted) return;
 
       const duration = performance.now() - startedAt;
       rawLayers.value = { buffer: bufferLayer, overlay: overlayLayer };
@@ -284,13 +344,31 @@
         rows: summarizeRows(table?.rows ?? [], table?.totals ?? {}),
         totals: table?.totals ?? {},
         bbox: overlayLayer?.bbox ?? bufferLayer?.bbox ?? null,
+        // 供 3D 地球复用分析结果，避免在另一个视图里重新算一遍
+        overlayFeatures: overlayLayer?.features ?? [],
+        bufferFeatures: bufferLayer?.features ?? [],
       };
       emits('complete', result.value);
     } catch (err) {
-      error.value = err?.message || '分析失败';
+      // 主动取消不当作错误
+      if (!signal.aborted) error.value = err?.message || '分析失败';
     } finally {
-      running.value = false;
+      // 只有仍是当前任务时才收尾，避免旧任务覆盖新任务的状态
+      if (runController === controller) {
+        runController = null;
+        running.value = false;
+      }
     }
+  }
+
+  /** 用户点击取消 */
+  function cancelRun() {
+    if (!running.value) return;
+    abortRun();
+    running.value = false;
+    progressStep.value = 0;
+    progressTotal.value = 0;
+    error.value = '';
   }
 
   function locateResult() {
@@ -300,10 +378,12 @@
   }
 
   function openPanel() {
+    claimPanel(PANEL_ID, closePanel);
     open.value = true;
   }
 
   function closePanel() {
+    releasePanel(PANEL_ID);
     open.value = false;
   }
 
@@ -318,6 +398,7 @@
   );
 
   onBeforeUnmount(() => {
+    releasePanel(PANEL_ID);
     resetClient();
   });
 

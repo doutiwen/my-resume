@@ -11,10 +11,18 @@
       标注
     </button>
 
-    <section v-else :class="['sign-panel', placementClass]" :style="offsetStyle">
+    <section
+      v-else
+      :class="['sign-panel', placementClass]"
+      :style="offsetStyle"
+      role="dialog"
+      :aria-label="title"
+    >
       <header class="sign-head">
         <span class="sign-title">{{ title }}</span>
-        <button type="button" class="icon-btn" title="关闭" @click="closePanel">×</button>
+        <button type="button" class="icon-btn" title="关闭" aria-label="关闭标注面板" @click="closePanel">
+          ×
+        </button>
       </header>
 
       <div class="sign-actions">
@@ -25,8 +33,13 @@
         >
           {{ drawing ? '结束标注' : '添加标记' }}
         </button>
-        <button type="button" class="sign-btn" :disabled="!markers.length" @click="clearAll">
-          清空
+        <button
+          type="button"
+          :class="['sign-btn', pendingClear && 'danger']"
+          :disabled="!markers.length"
+          @click="onClearClick"
+        >
+          {{ pendingClear ? '确认清空' : '清空' }}
         </button>
       </div>
 
@@ -45,7 +58,9 @@
             <span class="coord">{{ formatLonLat(marker.lonLat) }}</span>
           </div>
           <button type="button" class="link" @click="editMarker(marker)">编辑</button>
-          <button type="button" class="link danger" @click="removeMarker(marker)">删除</button>
+          <button type="button" class="link danger" @click="onDeleteClick(marker)">
+            {{ pendingDeleteId === marker.id ? '确认删除' : '删除' }}
+          </button>
         </li>
       </ul>
     </section>
@@ -53,8 +68,11 @@
     <!-- 编辑气泡：位置由 kernel.lonLatToScreen 计算，随视图变化跟随要素 -->
     <div
       v-if="editing && popup.visible"
-      class="sign-popup"
+      ref="popupRef"
+      :class="['sign-popup', { 'is-below': !popup.above }]"
       :style="{ left: `${popup.left}px`, top: `${popup.top}px` }"
+      role="dialog"
+      aria-label="编辑标记"
     >
       <input
         ref="nameInputRef"
@@ -62,6 +80,7 @@
         class="sign-input"
         maxlength="20"
         placeholder="标记名称"
+        aria-label="标记名称"
         @keyup.enter="saveEditing"
         @keyup.esc="cancelEditing"
       />
@@ -74,7 +93,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
   import { DrawType, KernelEvent, LayerGroupType, LayerKind } from '../../kernel/index.js';
   import {
     MARKER_DRAFT_LAYER_ID,
@@ -86,8 +105,13 @@
     pickMarkerColor,
     saveMarkers,
   } from './markers.js';
+  import { activateTool, releaseTool } from '../../toolRegistry.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
 
   defineOptions({ name: 'com-map-sign' });
+
+  /** 与其它工具浮层互斥的标识 */
+  const PANEL_ID = 'sign';
 
   const props = defineProps({
     /** 渲染内核实例 */
@@ -108,11 +132,20 @@
   const panelOpen = ref(false);
   const drawing = ref(false);
   const markers = ref(loadMarkers(props.storageKey));
+  const pendingClear = ref(false);
+  const pendingDeleteId = ref(null);
+  let confirmTimer = null;
   const editing = ref(null);
   const nameInputRef = ref(null);
-  const popup = reactive({ visible: false, left: 0, top: 0 });
+  const popupRef = ref(null);
+  const popup = reactive({ visible: false, left: 0, top: 0, above: true });
+  /** 气泡尺寸缓存：挂载后测一次，避免逐帧读取 offsetWidth 触发重排 */
+  const popupSize = { width: 176, height: 84 };
 
   const placementClass = `is-${props.placement}`;
+
+  /** 标注放置与绘制、测量互斥 */
+  const DRAW_TOOL_ID = 'sign:draw';
 
   /** 偏移用 transform 实现，不影响绝对定位的锚点 */
   const offsetStyle = computed(() => ({
@@ -121,6 +154,8 @@
 
   let session = null;
   let offViewChange = null;
+  let offViewRender = null;
+  let offMarkerClick = null;
 
   /** 标记图层整体重建：数据量小，重建比增量维护 source 更简单，也不用碰引擎内部对象 */
   function syncLayer() {
@@ -158,6 +193,7 @@
   function startDraw() {
     const kernel = props.kernel;
     if (!kernel) return;
+    activateTool(DRAW_TOOL_ID, stopDraw);
     destroySession();
     ensureDraftLayer();
 
@@ -165,11 +201,14 @@
     session.on('complete', onDrawComplete);
     session.activate();
     drawing.value = true;
+    kernel.setCursor?.('crosshair');
   }
 
   function stopDraw() {
+    releaseTool(DRAW_TOOL_ID);
     destroySession();
     drawing.value = false;
+    props.kernel?.setCursor?.('');
   }
 
   function toggleDraw() {
@@ -211,6 +250,12 @@
       syncPopupPosition();
       nameInputRef.value?.focus();
       nameInputRef.value?.select?.();
+      // 气泡挂载后缓存真实尺寸，再按边界校正一次
+      nextTick(() => {
+        popupSize.width = popupRef.value?.offsetWidth || popupSize.width;
+        popupSize.height = popupRef.value?.offsetHeight || popupSize.height;
+        syncPopupPosition();
+      });
     });
   }
 
@@ -235,7 +280,7 @@
     editing.value = null;
   }
 
-  /** 气泡跟随要素：把经纬度换算成屏幕像素，再交给 CSS 定位 */
+  /** 气泡跟随要素：把经纬度换算成屏幕像素，并做视口边界钳制 */
   function syncPopupPosition() {
     const kernel = props.kernel;
     if (!editing.value || !kernel?.lonLatToScreen) {
@@ -247,8 +292,27 @@
       popup.visible = false;
       return;
     }
-    popup.left = Math.round(pixel[0]);
-    popup.top = Math.round(pixel[1]);
+
+    const [viewWidth, viewHeight] = kernel.getSize?.() ?? [0, 0];
+    // 尺寸取挂载后缓存的值
+    const { width, height } = popupSize;
+    const margin = 8;
+    const halfWidth = width / 2;
+
+    // 水平方向夹紧，避免靠近左右边缘时被裁掉
+    const minLeft = halfWidth + margin;
+    const maxLeft = Math.max(minLeft, viewWidth - halfWidth - margin);
+    popup.left = Math.round(Math.min(Math.max(pixel[0], minLeft), maxLeft));
+
+    // 默认放在标记点上方；上方空间不足时翻到下方，避免顶出视口
+    popup.above = pixel[1] - height - 12 >= margin;
+    if (popup.above) {
+      popup.top = Math.round(pixel[1]);
+    } else {
+      const maxTop = Math.max(margin, viewHeight - height - 12 - margin);
+      popup.top = Math.round(Math.min(Math.max(pixel[1], margin), maxTop));
+    }
+
     popup.visible = true;
   }
 
@@ -264,7 +328,55 @@
     syncLayer();
   }
 
+  /** 二次确认复位 */
+  function resetConfirm() {
+    pendingClear.value = false;
+    pendingDeleteId.value = null;
+    if (confirmTimer) {
+      clearTimeout(confirmTimer);
+      confirmTimer = null;
+    }
+  }
+
+  /** 第一次点击进入确认态，3 秒内没有再次点击就自动复原 */
+  function armConfirm(target) {
+    if (confirmTimer) clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => {
+      confirmTimer = null;
+      pendingClear.value = false;
+      pendingDeleteId.value = null;
+    }, 3000);
+
+    if (target === 'clear') {
+      pendingClear.value = true;
+      pendingDeleteId.value = null;
+    } else {
+      pendingDeleteId.value = target;
+      pendingClear.value = false;
+    }
+  }
+
+  function onClearClick() {
+    if (!markers.value.length) return;
+    if (pendingClear.value) {
+      resetConfirm();
+      clearAll();
+      return;
+    }
+    armConfirm('clear');
+  }
+
+  function onDeleteClick(marker) {
+    if (pendingDeleteId.value === marker.id) {
+      resetConfirm();
+      removeMarker(marker);
+      return;
+    }
+    armConfirm(marker.id);
+  }
+
   function clearAll() {
+    resetConfirm();
     stopDraw();
     markers.value = [];
     editing.value = null;
@@ -273,33 +385,80 @@
   }
 
   function openPanel() {
+    claimPanel(PANEL_ID, closePanel);
     panelOpen.value = true;
     syncLayer();
   }
 
   function closePanel() {
+    releasePanel(PANEL_ID);
+    resetConfirm();
     stopDraw();
     editing.value = null;
     panelOpen.value = false;
+  }
+
+  /** 点击地图上的标记点直接打开编辑气泡 */
+  function onMarkerClick(event) {
+    // 正在连续放置标记时，点击交给绘制会话
+    if (drawing.value) return;
+    const kernel = props.kernel;
+    const feature = kernel?.pickFeatureAt?.(event.pixel, {
+      layerFilter: (layer) => layer.get('id') === MARKER_LAYER_ID,
+    });
+    if (!feature) return;
+    const marker = markers.value.find((item) => item.id === feature.getId());
+    if (!marker) return;
+
+    claimPanel(PANEL_ID, closePanel);
+    panelOpen.value = true;
+    openEditor(marker);
   }
 
   /** 内核可能后置注入：绑定标记图层与视图变化 */
   function bindKernel(kernel) {
     offViewChange?.();
     offViewChange = null;
+    offViewRender?.();
+    offViewRender = null;
+    offMarkerClick?.();
+    offMarkerClick = null;
     stopDraw();
 
     if (!kernel?.on) return;
     syncLayer();
+    // 点击标记直接进入编辑；VIEW_RENDER 覆盖平移动画的每一帧
+    offMarkerClick = kernel.on(KernelEvent.CLICK, onMarkerClick);
+    offViewRender = kernel.on(KernelEvent.VIEW_RENDER, syncPopupPosition);
     offViewChange = kernel.on(KernelEvent.VIEW_CHANGE, syncPopupPosition);
   }
 
   watch(() => props.kernel, bindKernel, { immediate: true });
 
+  /** Esc 结束连续标注；输入框内的 Esc 留给「取消编辑」 */
+  function onKeydown(event) {
+    if (event.key !== 'Escape' || !drawing.value) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    // 放置标注优先消费 Esc，避免同时关闭标注面板
+    event.stopImmediatePropagation();
+    stopDraw();
+  }
+
+  onMounted(() => window.addEventListener('keydown', onKeydown));
+
   onBeforeUnmount(() => {
+    releaseTool(DRAW_TOOL_ID);
+    releasePanel(PANEL_ID);
+    resetConfirm();
+    window.removeEventListener('keydown', onKeydown);
     destroySession();
     offViewChange?.();
     offViewChange = null;
+    offViewRender?.();
+    offViewRender = null;
+    offMarkerClick?.();
+    offMarkerClick = null;
   });
 
   defineExpose({ clearAll, markers });
@@ -417,6 +576,12 @@
     color: #0369a1;
   }
 
+  .sign-btn.danger {
+    border-color: #fca5a5;
+    background: #fef2f2;
+    color: #b91c1c;
+  }
+
   .sign-btn.primary.is-active {
     border-color: #0ea5e9;
     background: #0ea5e9;
@@ -504,6 +669,11 @@
     /* 气泡底边落在标记点上方 */
     transform: translate(-50%, calc(-100% - 12px));
     pointer-events: auto;
+  }
+
+  /* 靠近视口顶部时翻到标记点下方 */
+  .sign-popup.is-below {
+    transform: translate(-50%, 12px);
   }
 
   .sign-input {

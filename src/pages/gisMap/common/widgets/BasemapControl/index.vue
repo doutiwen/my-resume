@@ -1,10 +1,5 @@
 <template>
-  <div
-    class="basemap-control"
-    :style="style"
-    @mouseenter="expanded = true"
-    @mouseleave="expanded = false"
-  >
+  <div ref="rootRef" class="basemap-control" :style="style">
     <!-- 收起态：当前底图 + 堆叠阴影 -->
     <div class="stack">
       <span
@@ -14,7 +9,14 @@
         :style="shadowStyle(index)"
       ></span>
 
-      <button type="button" class="current" :title="currentItem?.label || '底图'" @click="toggle">
+      <button
+        type="button"
+        class="current"
+        :title="currentItem?.label || '底图'"
+        :aria-expanded="expanded"
+        aria-haspopup="true"
+        @click="toggle"
+      >
         <img v-if="currentItem?.thumbnail" :src="currentItem.thumbnail" alt="" />
         <span v-else class="swatch" :style="{ background: currentItem?.color || '#e2e8f0' }"></span>
         <span class="name">{{ currentItem?.label || '底图' }}</span>
@@ -22,7 +24,7 @@
     </div>
 
     <!-- 展开态：候选底图 + 子底图 + 开关 -->
-    <div v-if="expanded" class="panel">
+    <div v-if="expanded" class="panel" role="group" aria-label="底图选择">
       <button
         v-for="item in items"
         :key="item.id"
@@ -63,7 +65,7 @@
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { LayerGroupType, resolveLegacyType } from '../../kernel/index.js';
 
   defineOptions({ name: 'com-basemap-control' });
@@ -88,6 +90,7 @@
   const emits = defineEmits(['change', 'childChange', 'noteChange', 'visibleChange']);
 
   const expanded = ref(false);
+  const rootRef = ref(null);
   const currentId = ref(props.activeId ?? props.data?.[0]?.id ?? null);
   const currentChildId = ref(props.initChildId ?? null);
   const baseVisible = ref(props.baseVisible);
@@ -131,8 +134,10 @@
       kind: legacy.kind,
       sourceType: legacy.sourceType,
       url: entry.url,
-      // 演示用的 data URL 不能带 crossOrigin
-      crossOrigin: null,
+      // 卫星影像等底图会声明自己的原生投影
+      projection: entry.projection,
+      // 演示用的 data URL 不能带 crossOrigin；在线影像需要 anonymous
+      crossOrigin: entry.crossOrigin === undefined ? null : entry.crossOrigin,
     };
   }
 
@@ -230,7 +235,30 @@
   watch(currentId, applyBaseMap);
   watch(currentChildId, applyBaseMap);
 
-  onBeforeUnmount(removeLoaded);
+  /** 点击面板外部时收起；触屏没有 hover，也走这套 */
+  function onDocumentPointerDown(event) {
+    if (!expanded.value) return;
+    if (rootRef.value && !rootRef.value.contains(event.target)) expanded.value = false;
+  }
+
+  /** Esc 收起底图面板 */
+  function onKeydown(event) {
+    if (event.key !== 'Escape' || !expanded.value) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    expanded.value = false;
+  }
+
+  onMounted(() => {
+    document.addEventListener('pointerdown', onDocumentPointerDown, true);
+    window.addEventListener('keydown', onKeydown);
+  });
+
+  onBeforeUnmount(() => {
+    document.removeEventListener('pointerdown', onDocumentPointerDown, true);
+    window.removeEventListener('keydown', onKeydown);
+    removeLoaded();
+  });
 </script>
 
 <style scoped>

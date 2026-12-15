@@ -49,6 +49,11 @@ export function createDrawTool(options = {}) {
       emit('activate', { type });
     },
 
+    /** 提交当前未完成的草图（结束绘制时调用） */
+    finish() {
+      return session?.finish?.() ?? 'empty';
+    },
+
     /** 结束绘制 */
     deactivate() {
       if (!session) return;

@@ -1,6 +1,12 @@
 <template>
   <div class="coordinate-locate">
-    <button type="button" class="trigger" :style="style" @click="toggle">
+    <button
+      type="button"
+      class="trigger"
+      :style="style"
+      :aria-expanded="active"
+      @click="toggle"
+    >
       <slot name="icon">
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
           <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6" />
@@ -15,13 +21,20 @@
       <span class="trigger-name">{{ title }}</span>
     </button>
 
-    <div v-if="active" :class="['panel', { 'is-compact': !expandStatus }]">
+    <div
+      v-if="active"
+      :class="['panel', { 'is-compact': !expandStatus }]"
+      role="dialog"
+      aria-label="坐标定位"
+    >
       <header class="panel-head">
         <span class="panel-title">坐标定位</span>
         <button type="button" class="text-btn" @click="switchMode">
           {{ mode === 'decimal' ? '度分秒' : '度数' }}
         </button>
-        <button type="button" class="close-btn" title="关闭" @click="close">×</button>
+        <button type="button" class="close-btn" title="关闭" aria-label="关闭坐标定位" @click="close">
+          ×
+        </button>
       </header>
 
       <div class="panel-body">
@@ -72,14 +85,16 @@
 </template>
 
 <script setup>
-  import { computed, reactive, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
   import { LayerGroupType, LayerKind } from '../../kernel/index.js';
   import { dmsToDecimal, parseDms, toDms } from '../../analysis/geo/dms.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
 
   defineOptions({ name: 'com-widgets-coordinate-locate' });
 
   const MARKER_LAYER_ID = 'locate:marker';
   const DEFAULT_POINT = [100.26648, 25.609593];
+  const PANEL_ID = 'locate';
 
   const props = defineProps({
     /** 渲染内核实例 */
@@ -157,14 +172,17 @@
   }
 
   function toggle() {
-    active.value = !active.value;
-    if (!active.value) {
-      removeMarker();
-      emits('close');
+    if (active.value) {
+      close();
+      return;
     }
+    active.value = true;
+    // 与其它工具浮层互斥
+    claimPanel(PANEL_ID, close);
   }
 
   function close() {
+    releasePanel(PANEL_ID);
     active.value = false;
     removeMarker();
     errorText.value = '';
@@ -211,6 +229,8 @@
     () => removeMarker()
   );
 
+  onBeforeUnmount(() => releasePanel(PANEL_ID));
+
   defineExpose({ onClear, confirm, close });
 </script>
 
@@ -240,17 +260,18 @@
 
   .panel {
     position: absolute;
-    top: 40px;
-    right: 0;
+    /* 从按钮右侧展开，不压住下面的坐标拾取与绘制工具栏 */
+    top: 0;
+    left: calc(100% + 8px);
     z-index: 20;
-    width: 236px;
+    width: min(236px, calc(100vw - 124px));
     border-radius: 10px;
     background: #ffffff;
     box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
   }
 
   .panel.is-compact {
-    top: 36px;
+    top: 0;
   }
 
   .panel-head {

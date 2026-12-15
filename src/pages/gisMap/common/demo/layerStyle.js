@@ -76,10 +76,16 @@ export function createChoroplethStyle(options = {}) {
   return createChoropleth(options).style;
 }
 
-/** 区域分隔线样式：不参与分级着色时使用 */
+/** 区域分隔线样式：不参与分级着色时使用；仍保留选中高亮 */
 export function createOutlineStyle() {
-  return new Style({
+  const normal = new Style({
     fill: new Fill({ color: 'rgba(15, 220, 120, 0.10)' }),
     stroke: new Stroke({ color: 'rgba(23, 23, 23, 0.45)', width: 1 }),
   });
+  const highlight = new Style({
+    fill: new Fill({ color: 'rgba(15, 220, 120, 0.30)' }),
+    stroke: new Stroke({ color: '#0B3D24', width: 2.5 }),
+  });
+
+  return (feature) => (feature.get('selected') === true ? highlight : normal);
 }

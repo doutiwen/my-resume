@@ -83,7 +83,7 @@ src/pages/gisMap/
 | | `getLonLatExtent` / `getZoom` / `getSize` | 读数 |
 | | `getMetersPerPixel` | 视口中心 1 像素对应的地面米数，比例尺与出图用 |
 | | `getRotation` / `setRotation` | 视图旋转（弧度） |
-| 交互 | `on(event, handler)` | `click` / `pointermove` / `viewchange` / `rendercomplete` |
+| 交互 | `on(event, handler)` | `click` / `pointermove` / `viewchange` / `viewrender`（逐帧）/ `rendercomplete` |
 | | `screenToLonLat` / `lonLatToScreen` | 像素 ↔ 经纬度，气泡跟随要素靠它 |
 | | `pickFeatureAt(pixel, options)` | 带命中容差的拾取 |
 | | `setCursor` | 鼠标样式 |

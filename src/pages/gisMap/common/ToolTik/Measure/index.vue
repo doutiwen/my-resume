@@ -19,18 +19,26 @@
         </svg>
       </slot>
       <span class="trigger-name">{{ label }}</span>
+      <span v-if="results.length" class="trigger-count">{{ results.length }}</span>
     </button>
 
-    <div v-if="active || results.length" class="panel">
+    <div v-if="panelVisible" class="panel" role="dialog" :aria-label="label">
       <header class="panel-head">
         <span class="panel-title">{{ label }}</span>
+        <button v-if="active" type="button" class="text-btn" @click="stopDraw">结束</button>
         <button type="button" class="text-btn" @click="clearAll">清除</button>
-        <button type="button" class="close-btn" title="关闭" @click="close">×</button>
+        <button type="button" class="close-btn" title="关闭" aria-label="关闭测量面板" @click="close">
+          ×
+        </button>
       </header>
 
       <div class="panel-body">
         <p v-if="!results.length" class="hint">
-          {{ type === 'area' ? '在地图上连续点击绘制面，双击结束' : '在地图上连续点击绘制线，双击结束' }}
+          {{
+            type === 'area'
+              ? '单击加点，双击完成本次；右键完成并退出，Esc 放弃本次'
+              : '单击加点，双击完成本次；右键完成并退出，Esc 放弃本次'
+          }}
         </p>
 
         <div v-for="(item, index) in results" :key="index" class="result">
@@ -44,14 +52,14 @@
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { LayerGroupType, LayerKind } from '../../kernel/index.js';
   import { ToolCode, createDrawTool } from '../Draw/index.js';
+  import { activateTool, releaseTool } from '../../toolRegistry.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
   import { measureGeometry } from './measureMath.js';
 
   defineOptions({ name: 'com-measure' });
-
-  const MEASURE_LAYER_ID = 'measure:layer';
 
   const props = defineProps({
     /** 渲染内核实例 */
@@ -61,25 +69,41 @@
     style: { type: Object, default: () => ({}) },
   });
 
+  /** 测距与测面各用一层，避免清除时互相抹掉对方的几何 */
+  const MEASURE_LAYER_ID = `measure:${props.type}`;
+
   const emits = defineEmits(['complete', 'remove', 'cancel']);
 
   const active = ref(false);
   const results = ref([]);
+  /** 面板是否展开：与 active 解耦，被其他浮层顶掉时只收起面板、保留结果 */
+  const panelVisible = ref(false);
 
   const label = computed(() => (props.type === 'area' ? '测面积' : '测距离'));
 
   let drawTool = null;
+  let offContextMenu = null;
 
   /** 测量结果图层：绘制与结果共用一层，样式区分线与面 */
   function ensureLayer() {
     const kernel = props.kernel;
     if (!kernel) return;
+
+    // 保留已量算的几何：投影切换重建内核后可以原样重绘
+    const features = results.value
+      .filter((item) => item.geometry)
+      .map((item, index) => ({
+        id: `measure-${props.type}-${index}`,
+        geometry: item.geometry,
+        properties: {},
+      }));
+
     kernel.removeLayer(MEASURE_LAYER_ID);
     kernel.addLayer({
       id: MEASURE_LAYER_ID,
       kind: LayerKind.VECTOR,
       groupType: LayerGroupType.SKETCH,
-      features: [],
+      features,
       style: {
         fillColor: 'rgba(250, 204, 21, 0.18)',
         strokeColor: '#f59e0b',
@@ -91,6 +115,9 @@
   }
 
   function bindKernel(kernel) {
+    offContextMenu?.();
+    offContextMenu = null;
+    releaseTool(MEASURE_LAYER_ID);
     drawTool?.destroy();
     drawTool = null;
     active.value = false;
@@ -102,17 +129,24 @@
     drawTool.on('complete', (payload) => {
       if (!payload?.geometry) return;
       const result = measureGeometry(props.type, payload.geometry);
-      results.value = [...results.value, result];
+      // 连几何一起存下来，投影切换后可重绘
+      results.value = [...results.value, { ...result, geometry: payload.geometry }];
       emits('complete', result);
     });
+    offContextMenu = kernel.on('contextmenu', onContextMenu);
   }
 
   watch(() => props.kernel, bindKernel, { immediate: true });
 
   function startDraw() {
     if (!drawTool) return;
+    // 与草图绘制、标注互斥，避免一次点击同时落到两边
+    activateTool(MEASURE_LAYER_ID, stopDraw);
+    claimPanel(MEASURE_LAYER_ID, hidePanel);
+    panelVisible.value = true;
     drawTool.activate(props.type === 'area' ? ToolCode.POLYGON : ToolCode.LINE);
     active.value = true;
+    props.kernel?.setCursor?.('crosshair');
   }
 
   function toggleMeasure() {
@@ -124,11 +158,30 @@
   }
 
   function stopDraw() {
+    releaseTool(MEASURE_LAYER_ID);
     drawTool?.deactivate();
     active.value = false;
+    props.kernel?.setCursor?.('');
+  }
+
+  /** 右键完成当前测量并退出 */
+  function onContextMenu(event) {
+    if (!active.value) return;
+    event?.preventDefault?.();
+    drawTool?.finish();
+    stopDraw();
+  }
+
+  /** 被其他浮层顶掉时收起面板：结束绘制但保留结果 */
+  function hidePanel() {
+    stopDraw();
+    releasePanel(MEASURE_LAYER_ID);
+    panelVisible.value = false;
   }
 
   function clearAll() {
+    // 先结束会话，避免绘制会话仍指向即将被替换的图层 source
+    stopDraw();
     results.value = [];
     ensureLayer();
     emits('remove', null);
@@ -137,16 +190,36 @@
   function close() {
     stopDraw();
     clearAll();
+    hidePanel();
     emits('cancel');
   }
 
   /** 供父组件统一清理 */
   function onClear() {
+    stopDraw();
     results.value = [];
     ensureLayer();
+    hidePanel();
+  }
+
+  onMounted(() => window.addEventListener('keydown', onKeydown));
+
+  /** Esc 结束测量；输入框内的 Esc 留给输入框自己处理 */
+  function onKeydown(event) {
+    if (event.key !== 'Escape' || !active.value) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    // 测量优先消费 Esc，避免同时触发页面的「关闭浮层」
+    event.stopImmediatePropagation();
+    stopDraw();
   }
 
   onBeforeUnmount(() => {
+    releaseTool(MEASURE_LAYER_ID);
+    releasePanel(MEASURE_LAYER_ID);
+    offContextMenu?.();
+    offContextMenu = null;
+    window.removeEventListener('keydown', onKeydown);
     drawTool?.destroy();
     drawTool = null;
   });
@@ -183,6 +256,18 @@
     background: #fffbeb;
     color: #b45309;
     font-weight: 600;
+  }
+
+  .trigger-count {
+    min-width: 14px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #f59e0b;
+    font-size: 10px;
+    line-height: 14px;
+    color: #ffffff;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
 
   .panel {

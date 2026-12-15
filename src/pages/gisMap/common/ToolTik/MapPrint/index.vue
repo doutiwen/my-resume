@@ -10,28 +10,42 @@
       出图
     </button>
 
-    <section v-else :class="['print-panel', placementClass]" :style="offsetStyle">
+    <section
+      v-else
+      :class="['print-panel', placementClass]"
+      :style="offsetStyle"
+      role="dialog"
+      aria-label="地图出图"
+    >
       <header class="print-head">
         <span class="print-title">地图出图</span>
-        <button type="button" class="icon-btn" title="关闭" @click="closePanel">×</button>
+        <button type="button" class="icon-btn" title="关闭" aria-label="关闭出图面板" @click="closePanel">
+          ×
+        </button>
       </header>
 
       <div class="field">
         <label class="field-label">图名</label>
-        <input v-model.trim="form.title" class="text-input" maxlength="30" placeholder="图幅标题" />
+        <input
+          v-model.trim="form.title"
+          class="text-input"
+          maxlength="30"
+          placeholder="图幅标题"
+          aria-label="图名"
+        />
       </div>
 
       <div class="field-row">
         <div class="field">
           <label class="field-label">版面</label>
-          <select v-model="form.layout" class="text-input">
+          <select v-model="form.layout" class="text-input" aria-label="版面">
             <option value="landscape">横向</option>
             <option value="portrait">纵向</option>
           </select>
         </div>
         <div class="field">
           <label class="field-label">纸张</label>
-          <select v-model="form.paper" class="text-input">
+          <select v-model="form.paper" class="text-input" aria-label="纸张">
             <option value="A4">A4</option>
             <option value="A3">A3</option>
           </select>
@@ -40,7 +54,14 @@
 
       <div class="field">
         <label class="field-label">页边距 {{ form.marginMm }} mm</label>
-        <input v-model.number="form.marginMm" type="range" min="10" max="40" step="1" />
+        <input
+          v-model.number="form.marginMm"
+          type="range"
+          min="10"
+          max="40"
+          step="1"
+          aria-label="页边距"
+        />
       </div>
 
       <label class="check">
@@ -108,6 +129,7 @@
 <script setup>
   import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
   import { KernelEvent } from '../../kernel/index.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
   import { composePrintCanvas } from './printCanvas.js';
   import {
     computePrintBox,
@@ -120,6 +142,9 @@
   } from './printLayout.js';
 
   defineOptions({ name: 'com-map-print' });
+
+  /** 与其它工具浮层互斥的标识 */
+  const PANEL_ID = 'print';
 
   const props = defineProps({
     /** 渲染内核实例 */
@@ -354,15 +379,18 @@
   }
 
   function openPanel() {
+    claimPanel(PANEL_ID, closePanel);
     panelOpen.value = true;
   }
 
   function closePanel() {
+    releasePanel(PANEL_ID);
     panelOpen.value = false;
     emits('close');
   }
 
   onBeforeUnmount(() => {
+    releasePanel(PANEL_ID);
     offViewChange?.();
     offViewChange = null;
   });

@@ -1,6 +1,12 @@
 <template>
   <div class="coordinate-pick">
-    <button type="button" :class="['trigger', active && 'is-active']" :style="style" @click="toggle">
+    <button
+      type="button"
+      :class="['trigger', active && 'is-active']"
+      :style="style"
+      :aria-expanded="active"
+      @click="toggle"
+    >
       <slot name="icon">
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
           <path
@@ -16,10 +22,17 @@
       <span class="trigger-name">{{ title }}</span>
     </button>
 
-    <div v-if="hasPosition" :class="['panel', { 'is-compact': !expandStatus }]">
+    <div
+      v-if="hasPosition"
+      :class="['panel', { 'is-compact': !expandStatus }]"
+      role="dialog"
+      aria-label="坐标拾取"
+    >
       <header class="panel-head">
         <span class="panel-title">坐标拾取</span>
-        <button type="button" class="close-btn" title="关闭" @click="close">×</button>
+        <button type="button" class="close-btn" title="关闭" aria-label="关闭坐标拾取" @click="close">
+          ×
+        </button>
       </header>
 
       <div class="panel-body">
@@ -40,8 +53,15 @@
 <script setup>
   import { computed, onBeforeUnmount, ref, watch } from 'vue';
   import { KernelEvent } from '../../kernel/index.js';
+  import { activateTool, releaseTool } from '../../toolRegistry.js';
+  import { claimPanel, releasePanel } from '../../panelRegistry.js';
 
   defineOptions({ name: 'com-widgets-coordinate-pickup' });
+
+  /** 与绘制 / 测量 / 标注互斥的工具标识 */
+  const PICK_TOOL_ID = 'coordinate-pickup';
+  /** 与其它工具浮层互斥的标识 */
+  const PANEL_ID = 'pickup';
 
   const props = defineProps({
     /** 渲染内核实例 */
@@ -52,7 +72,7 @@
     style: { type: Object, default: () => ({}) },
   });
 
-  const emits = defineEmits(['pick', 'close']);
+  const emits = defineEmits(['pick', 'close', 'stateChange']);
 
   const active = ref(false);
   /** 拾取到的经纬度；null 表示尚未拾取 */
@@ -74,6 +94,9 @@
     offClick = null;
     if (!kernel || !isActive) return;
 
+    // 内核重建后重新进入拾取模式时，恢复十字光标
+    kernel.setCursor?.('crosshair');
+
     offClick = kernel.on(KernelEvent.CLICK, (event) => {
       const lonLat = kernel.screenToLonLat(event.pixel);
       if (!lonLat) return;
@@ -89,17 +112,26 @@
   );
 
   function toggle() {
-    active.value = !active.value;
-    if (!active.value) {
-      position.value = null;
-      emits('close');
+    if (active.value) {
+      close();
+      return;
     }
+    // 进入拾取模式：先停掉其他工具，并通知页面暂停「选中省份」
+    activateTool(PICK_TOOL_ID, close);
+    claimPanel(PANEL_ID, close);
+    active.value = true;
+    props.kernel?.setCursor?.('crosshair');
+    emits('stateChange', true);
   }
 
   function close() {
+    releaseTool(PICK_TOOL_ID);
+    releasePanel(PANEL_ID);
     active.value = false;
     position.value = null;
+    props.kernel?.setCursor?.('');
     emits('close');
+    emits('stateChange', false);
   }
 
   /** 供父组件（如工具栏）统一清理 */
@@ -108,6 +140,8 @@
   }
 
   onBeforeUnmount(() => {
+    releaseTool(PICK_TOOL_ID);
+    releasePanel(PANEL_ID);
     offClick?.();
     offClick = null;
   });

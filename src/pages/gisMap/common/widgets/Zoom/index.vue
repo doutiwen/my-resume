@@ -1,18 +1,18 @@
 <template>
   <div class="map-zoom" :style="style">
-    <button type="button" class="zoom-btn" title="放大" @click.stop="handle('in')">
+    <button type="button" class="zoom-btn" title="放大" aria-label="放大" @click.stop="handle('in')">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
         <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
       </svg>
     </button>
 
-    <button type="button" class="zoom-btn" title="缩小" @click.stop="handle('out')">
+    <button type="button" class="zoom-btn" title="缩小" aria-label="缩小" @click.stop="handle('out')">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
         <path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
       </svg>
     </button>
 
-    <button type="button" class="zoom-btn" title="全幅显示" @click.stop="handle('fit')">
+    <button type="button" class="zoom-btn" title="全幅显示" aria-label="全幅显示" @click.stop="handle('fit')">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
         <path
           d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
@@ -30,6 +30,7 @@
       type="button"
       class="zoom-btn"
       title="复位指北"
+      aria-label="复位指北"
       @click.stop="handle('north')"
     >
       <svg

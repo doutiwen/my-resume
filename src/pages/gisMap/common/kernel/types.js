@@ -54,6 +54,8 @@ export const KernelEvent = {
   CLICK: 'click',
   POINTER_MOVE: 'pointermove',
   VIEW_CHANGE: 'viewchange',
+  /** 每一帧渲染完成后触发；用于需要跟随视图动画定位的 DOM（如标注气泡） */
+  VIEW_RENDER: 'viewrender',
   RENDER_COMPLETE: 'rendercomplete',
 };
 

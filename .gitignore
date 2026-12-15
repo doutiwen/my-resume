@@ -9,6 +9,8 @@ lerna-debug.log*
 
 node_modules
 dist
+# Cesium 运行时资源由 scripts/copy-cesium.mjs 在 dev/build 前生成
+public/cesium
 # 旧版低代码引擎归档（不参与构建）
 tmp-lowcode-archive
 dist-ssr

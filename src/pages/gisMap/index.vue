@@ -1,6 +1,8 @@
 <template>
   <div class="gis-demo">
-    <div ref="mapRef" class="gis-demo__map"></div>
+    <!-- 用 visibility 隐藏而不是 display:none，保证返回地图时 OpenLayers 尺寸不失效 -->
+    <div :class="['gis-demo__view', { 'is-hidden': viewMode !== 'map' }]">
+      <div ref="mapRef" class="gis-demo__map"></div>
 
     <!-- 左上：说明与实时读数 -->
     <section class="panel intro">
@@ -37,14 +39,23 @@
 
     <!-- 左侧：坐标工具与工具栏 -->
     <CoordinateLocate class="gis-demo__locate" :kernel="kernel" />
-    <CoordinatePickUp class="gis-demo__pickup" :kernel="kernel" />
-    <ToolTik class="gis-demo__toolkit" :kernel="kernel">
+    <CoordinatePickUp
+      class="gis-demo__pickup"
+      :kernel="kernel"
+      @state-change="onPickUpStateChange"
+    />
+    <ToolTik
+      class="gis-demo__toolkit"
+      :kernel="kernel"
+      @draw-complete="onSketchComplete"
+      @clear="onSketchClear"
+    >
       <Measure :kernel="kernel" type="distance" @complete="onMeasure" />
       <Measure :kernel="kernel" type="area" @complete="onMeasure" />
     </ToolTik>
 
     <!-- 左下：图例（与分级设色共用同一套分档） -->
-    <Legend class="gis-demo__legend" :groups="legendGroups" />
+    <Legend class="gis-demo__legend" :groups="legendGroups" :default-open="!compact" />
 
     <!-- 右上：视图与图层控制 -->
     <section class="panel control">
@@ -93,6 +104,7 @@
           max="1"
           step="0.05"
           :value="opacity"
+          aria-label="图层透明度"
           @input="onOpacityChange"
         />
       </div>
@@ -122,16 +134,56 @@
       :selected="selected"
       placement="top-right"
       :offset-y="252"
+      @complete="onAnalysisComplete"
+      @clear="onAnalysisClear"
     />
 
     <!-- 右下：缩放与底图 -->
     <Zoom class="gis-demo__zoom" :kernel="kernel" :extent="dataExtent" />
-    <BasemapControl class="gis-demo__basemap" :kernel="kernel" :data="basemaps" />
+    <BasemapControl
+      class="gis-demo__basemap"
+      :kernel="kernel"
+      :data="basemaps"
+      active-id="satellite"
+      @change="onBasemapChange"
+    />
+
+    <!-- 在线底图的版权署名 -->
+    <p v-if="attributionText" class="gis-demo__attribution">{{ attributionText }}</p>
+    </div>
+
+    <!-- 地球模式：Cesium 懒加载，切走即销毁 -->
+    <GlobeView
+      v-if="viewMode === 'globe'"
+      :features="provinces"
+      :selected-id="selected?.id ?? null"
+      :analysis-overlay="analysisResult"
+      :basemap-id="basemapId"
+      :choropleth="choropleth"
+      :opacity="opacity"
+      :choropleth-colors="DEFAULT_COLORS"
+      @select="onGlobeSelect"
+    />
+
+    <!-- 全景模式：展示全景成像原理的演示 -->
+    <PanoramaDemo v-else-if="viewMode === 'panorama'" />
+
+    <div class="gis-demo__mode" role="group" aria-label="视图模式">
+      <button
+        v-for="item in VIEW_MODES"
+        :key="item.id"
+        type="button"
+        :class="{ active: viewMode === item.id }"
+        @click="viewMode = item.id"
+      >
+        {{ item.label }}
+      </button>
+    </div>
   </div>
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+  import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
   import 'ol/ol.css';
   import {
     KernelEvent,
@@ -152,27 +204,74 @@
   import Analysis from './common/ToolTik/Analysis/index.vue';
   import Measure from './common/ToolTik/Measure/index.vue';
   import { createDemoBasemaps } from './common/demo/basemapData.js';
-  import { createChoropleth, createOutlineStyle } from './common/demo/layerStyle.js';
+  import { DEFAULT_COLORS, createChoropleth, createOutlineStyle } from './common/demo/layerStyle.js';
   import { computeExtent, loadProvinceFeatures } from './common/demo/useGeoJson.js';
+  import { geodesicArea } from './common/analysis/geo/geodesic.js';
+  import { closeActivePanel } from './common/panelRegistry.js';
+
+  // 地球/全景只在切换时加载，避免首屏引入 Cesium 与 three 全景代码
+  const GlobeView = defineAsyncComponent(() => import('./common/globe/index.vue'));
+  const PanoramaDemo = defineAsyncComponent(() => import('./common/panorama/index.vue'));
+
+  /** 视图模式：二维地图 / Cesium 地球 / 全景原理演示 */
+  const VIEW_MODES = [
+    { id: 'map', label: '地图' },
+    { id: 'globe', label: '地球' },
+    { id: 'panorama', label: '全景' },
+  ];
 
   defineOptions({ name: 'gis-map-demo' });
 
   const LAYER_ID = 'provinces';
   const SWIPE_LAYER_ID = 'provinces-mono';
+  /** 允许被点选的图层：省级面与卷帘右侧的同源对照层 */
+  const PICKABLE_LAYER_IDS = new Set([LAYER_ID, SWIPE_LAYER_ID]);
 
   const basemaps = createDemoBasemaps();
+  // 默认使用卫星影像底图（视图同步为 3857）
+  const basemapId = ref('satellite');
+  const viewMode = ref('map');
 
   const mapRef = ref(null);
   const kernel = shallowRef(null);
   const provinces = shallowRef([]);
   const dataExtent = shallowRef(null);
 
-  const projection = ref(ProjectionCode.EPSG_4326);
+  const projection = ref(ProjectionCode.EPSG_3857);
   const choropleth = ref(true);
   const swipeOn = ref(false);
-  const opacity = ref(1);
+  // 卫星影像底图下默认降低填充不透明度，让影像透出来
+  const opacity = ref(0.72);
+  /** 小屏下让图例默认收起，只保留入口按钮 */
+  const compact = ref(false);
 
   const coordText = ref('—');
+  /** 坐标读数用 rAF 合帧，避免每次 pointermove 都触发面板重渲染 */
+  let coordFrame = 0;
+  let pendingCoord = null;
+
+  function scheduleCoord(lonLat) {
+    pendingCoord = lonLat;
+    if (coordFrame) return;
+    coordFrame = requestAnimationFrame(() => {
+      coordFrame = 0;
+      const value = pendingCoord;
+      coordText.value = value ? `${value[0].toFixed(4)}°E, ${value[1].toFixed(4)}°N` : '—';
+    });
+  }
+
+  function cancelCoordFrame() {
+    if (coordFrame) {
+      cancelAnimationFrame(coordFrame);
+      coordFrame = 0;
+    }
+    pendingCoord = null;
+  }
+  /** 坐标拾取模式：激活时点击地图只取坐标，不切换选中要素 */
+  const pickUpActive = ref(false);
+  function onPickUpStateChange(active) {
+    pickUpActive.value = active;
+  }
   // 选中要素要跨线程送进 Worker，用 shallowRef 避免被包成 Proxy
   const selected = shallowRef(null);
   const measureText = ref('—');
@@ -190,6 +289,13 @@
     selected.value ? `${selected.value.name} · ${formatArea(selected.value.area)}` : '点击地图拾取'
   );
 
+  /** 在线底图的版权署名 */
+  const attributionText = computed(() => {
+    if (basemapId.value === 'satellite') return '影像 © Esri, Maxar, Earthstar Geographics';
+    if (basemapId.value === 'terrain') return '地形 © Esri, HERE, Garmin, USGS';
+    if (basemapId.value === 'street') return '街道 © Esri, HERE, Garmin';
+    return '';
+  });
   /** 分档区间的可读标签 */
   function formatBucketLabel(bucket) {
     const { min, max } = bucket;
@@ -240,15 +346,95 @@
         strokeWidth: 1,
       },
     });
+    // 与左侧分级设色层保持同一透明度
+    instance.setLayerOpacity(SWIPE_LAYER_ID, opacity.value);
   }
 
   let selectedFeature = null;
+  let sketchSeq = 0;
+  /** 2D 空间分析的最新结果，切到地球时直接复用 */
+  const analysisResult = ref(null);
+
+  /** 清除省份高亮 */
+  function clearSelectedFeature() {
+    if (!selectedFeature) return;
+    selectedFeature.set('selected', false);
+    selectedFeature.changed();
+    selectedFeature = null;
+  }
+
+  /** 2D / 地球共用的选中入口：同步高亮、统计卡和分析对象 */
+  function selectProvinceById(id) {
+    const province = provinces.value.find((item) => item.id === id);
+    if (!province) return;
+
+    clearSelectedFeature();
+    const source = kernel.value?.getLayer?.(LAYER_ID)?.getSource?.();
+    const feature =
+      source
+        ?.getFeatures?.()
+        .find((item) => (item.get('gb') || item.getId()) === id) ?? null;
+    if (feature) {
+      feature.set('selected', true);
+      feature.changed();
+      selectedFeature = feature;
+    }
+
+    selected.value = {
+      id,
+      name: province.properties.name,
+      area: province.properties.area,
+      geometry: province.geometry,
+    };
+  }
+
+  /** 地球点击省份：回写二维选中状态 */
+  function onGlobeSelect(payload) {
+    if (!payload?.id) return;
+    selectProvinceById(payload.id);
+  }
+
+  /** 分析完成：把交集结果交给地球展示 */
+  function onAnalysisComplete(payload) {
+    const features = payload?.overlayFeatures ?? [];
+    analysisResult.value = features.length
+      ? { type: 'FeatureCollection', features }
+      : null;
+  }
+
+  function onAnalysisClear() {
+    analysisResult.value = null;
+  }
+
+  /** 绘制完成后，把面作为空间分析对象 */
+  function onSketchComplete(payload) {
+    const geometry = payload?.geometry;
+    // 圆在 GeoJSON 里是空 GeometryCollection，暂不作为分析对象
+    if (geometry?.type !== 'Polygon') return;
+
+    clearSelectedFeature();
+    sketchSeq += 1;
+    selected.value = {
+      id: `sketch-${sketchSeq}`,
+      name: `绘制图形 ${sketchSeq}`,
+      area: geodesicArea(geometry),
+      geometry,
+      kind: 'sketch',
+    };
+  }
+
+  /** 清除草图时同步取消草图分析对象 */
+  function onSketchClear() {
+    if (selected.value?.kind === 'sketch') selected.value = null;
+  }
 
   /** 重建内核：投影切换时整体重建，最直观地验证投影处理 */
   function buildMap() {
+    // 投影切换会重建内核，先记住当前选中的省份，重建后按 id 找回并高亮
+    const keepSelectedId = selected.value?.id ?? null;
+    cancelCoordFrame();
     kernel.value?.destroy();
     selectedFeature = null;
-    selected.value = null;
 
     const instance = createKernel({
       kernel: 'openlayers',
@@ -268,39 +454,49 @@
     instance.setLayerOpacity(LAYER_ID, opacity.value);
     instance.fitLonLatExtent(dataExtent.value);
 
-    instance.on(KernelEvent.CLICK, (event) => {
-      const feature = instance.pickFeatureAt(event.pixel);
+    // 尽量保留选中状态：统计卡与分析对象不会因为切投影而丢
+    if (keepSelectedId !== null) {
+      const source = instance.getLayer?.(LAYER_ID)?.getSource?.();
+      const feature =
+        source
+          ?.getFeatures?.()
+          .find((item) => (item.get('gb') || item.getId()) === keepSelectedId) ?? null;
 
-      if (selectedFeature) {
-        selectedFeature.set('selected', false);
-        selectedFeature.changed();
-        selectedFeature = null;
+      if (feature) {
+        feature.set('selected', true);
+        feature.changed();
+        selectedFeature = feature;
+      } else {
+        selected.value = null;
       }
+    }
+
+    instance.on(KernelEvent.CLICK, (event) => {
+      // 坐标拾取模式下，点击只取坐标，不切换选中
+      if (pickUpActive.value) return;
+      // 只拾取省份图层，避免点到标注、测量线、草图或分析叠加面时把选中清空
+      const feature = instance.pickFeatureAt(event.pixel, {
+        layerFilter: (layer) => PICKABLE_LAYER_IDS.has(layer.get('id')),
+      });
+
+      clearSelectedFeature();
 
       if (!feature) {
-        selected.value = null;
+        // 点在标注/草图/测量等非省份要素上时保留当前选中，只有点空白地图才取消
+        const interactiveHit = instance.pickFeatureAt(event.pixel, {
+          layerFilter: (layer) => !PICKABLE_LAYER_IDS.has(layer.get('id')),
+        });
+        if (!interactiveHit) selected.value = null;
         return;
       }
 
-      feature.set('selected', true);
-      feature.changed();
-      selectedFeature = feature;
       // 分析需要经纬度几何：按 id 从原始数据里取回来，不接触引擎对象
       const id = feature.get('gb') || feature.getId();
-      const province = provinces.value.find((item) => item.id === id);
-      selected.value = province
-        ? {
-            id,
-            name: province.properties.name,
-            area: province.properties.area,
-            geometry: province.geometry,
-          }
-        : null;
+      selectProvinceById(id);
     });
 
     instance.on(KernelEvent.POINTER_MOVE, (event) => {
-      const lonLat = instance.screenToLonLat(event.pixel);
-      coordText.value = lonLat ? `${lonLat[0].toFixed(4)}°E, ${lonLat[1].toFixed(4)}°N` : '—';
+      scheduleCoord(instance.screenToLonLat(event.pixel));
     });
 
     kernel.value = instance;
@@ -310,6 +506,11 @@
     if (projection.value === next) return;
     projection.value = next;
     buildMap();
+  }
+
+  /** 底图变化只更新署名；卫星影像在 4326 下由内核重投影，不再自动切投影 */
+  function onBasemapChange(item) {
+    if (item?.id) basemapId.value = item.id;
   }
 
   function toggleChoropleth() {
@@ -332,13 +533,36 @@
   function onOpacityChange(event) {
     opacity.value = Number(event.target.value);
     kernel.value?.setLayerOpacity(LAYER_ID, opacity.value);
+    // 卷帘右侧的对照层同步，避免两边亮度对不上
+    kernel.value?.setLayerOpacity(SWIPE_LAYER_ID, opacity.value);
   }
 
   function onMeasure(result) {
     measureText.value = result?.detail ? `${result.text}（${result.detail}）` : result?.text ?? '—';
   }
 
+  /** 小屏断点：图例默认收起 */
+  let compactQuery = null;
+  function onCompactChange(event) {
+    compact.value = event.matches;
+  }
+
+  /** Esc 收起当前工具浮层；输入框内的 Esc 交给输入框自己处理 */
+  function onGlobalKeydown(event) {
+    if (event.key !== 'Escape') return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    closeActivePanel();
+  }
+
   onMounted(() => {
+    if (typeof window.matchMedia === 'function') {
+      compactQuery = window.matchMedia('(max-width: 640px)');
+      compact.value = compactQuery.matches;
+      compactQuery.addEventListener?.('change', onCompactChange);
+    }
+    window.addEventListener('keydown', onGlobalKeydown);
+
     provinces.value = loadProvinceFeatures();
     dataExtent.value = computeExtent(provinces.value);
 
@@ -357,6 +581,10 @@
   });
 
   onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onGlobalKeydown);
+    compactQuery?.removeEventListener?.('change', onCompactChange);
+    compactQuery = null;
+    cancelCoordFrame();
     kernel.value?.destroy();
     kernel.value = null;
   });
@@ -374,6 +602,47 @@
   .gis-demo__map {
     width: 100%;
     height: 100%;
+  }
+
+  /* 二维地图及其挂件整体包一层，切到地球/全景时隐藏但保留内核实例与尺寸 */
+  .gis-demo__view {
+    position: absolute;
+    inset: 0;
+  }
+
+  .gis-demo__view.is-hidden {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .gis-demo__mode {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    z-index: 30;
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+    transform: translateX(-50%);
+  }
+
+  .gis-demo__mode button {
+    padding: 5px 14px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    font-size: 12px;
+    color: #475569;
+    cursor: pointer;
+  }
+
+  .gis-demo__mode button.active {
+    background: #0fdc78;
+    color: #004d26;
+    font-weight: 600;
   }
 
   .panel {
@@ -537,6 +806,23 @@
     bottom: 216px;
   }
 
+  .gis-demo__attribution {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    z-index: 10;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.82);
+    font-size: 10px;
+    line-height: 14px;
+    color: #475569;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
   /* 窄屏：收起统计与副标题，优先保证地图与控件的可操作性 */
   @media (max-width: 1024px) {
     .intro,
@@ -563,15 +849,11 @@
     }
   }
 
-  /* 手机宽度：图例会与出图面板抢左下角，先让位给工具 */
+  /* 手机宽度：压缩面板宽度，图例保留入口但默认收起 */
   @media (max-width: 640px) {
     .intro,
     .control {
       width: 176px;
-    }
-
-    .gis-demo__legend {
-      display: none;
     }
   }
 </style>

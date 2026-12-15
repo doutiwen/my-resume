@@ -26,6 +26,8 @@ const EVENT_MAP = {
   [KernelEvent.CLICK]: 'click',
   [KernelEvent.POINTER_MOVE]: 'pointermove',
   [KernelEvent.VIEW_CHANGE]: 'moveend',
+  // 每一帧渲染后都会触发，覆盖平移动画的过程
+  [KernelEvent.VIEW_RENDER]: 'postrender',
   [KernelEvent.RENDER_COMPLETE]: 'rendercomplete',
 };
 
@@ -67,6 +69,62 @@ export function createOpenLayersKernel(options = {}) {
   const layerRegistry = new Map();
   /** 已挂载的挂件包装元素 */
   const widgetRegistry = new Map();
+
+  /** 给图层挂上卷帘裁剪；裁剪描述存下来，导出位图时可以临时摘掉再恢复 */
+  function attachClip(entry, clip) {
+    const layer = entry.layer;
+    const side = clip.side ?? 'left';
+
+    // 在图层绘制前裁剪画布区域：这是卷帘的核心，OL 没有现成组件
+    const onPreRender = (event) => {
+      const context = event.context;
+      const [width, height] = event.frameState.size;
+      const ratio = Math.max(0, Math.min(1, clip.ratio ?? 0.5));
+      const dividerX = Math.round(width * ratio);
+      const startX = side === 'left' ? 0 : dividerX;
+      const clipWidth = side === 'left' ? dividerX : width - dividerX;
+
+      context.save();
+      context.beginPath();
+      context.rect(startX, 0, Math.max(0, clipWidth), height);
+      context.clip();
+    };
+
+    const onPostRender = (event) => {
+      event.context.restore();
+    };
+
+    layer.on('prerender', onPreRender);
+    layer.on('postrender', onPostRender);
+    layer.changed();
+
+    entry.clipSpec = clip;
+    entry.clipOff = () => {
+      layer.un('prerender', onPreRender);
+      layer.un('postrender', onPostRender);
+      entry.clipSpec = null;
+      layer.changed();
+    };
+  }
+
+  /** 导出前临时撤销所有裁剪；返回值用于事后恢复 */
+  function suspendClips() {
+    const suspended = [];
+    for (const [id, entry] of layerRegistry) {
+      if (!entry.clipOff) continue;
+      suspended.push({ id, entry, clip: entry.clipSpec });
+      entry.clipOff();
+      entry.clipOff = null;
+    }
+    return suspended;
+  }
+
+  /** 恢复导出前撤销的裁剪；图层已被移除时跳过 */
+  function resumeClips(suspended) {
+    for (const { id, entry, clip } of suspended) {
+      if (clip && layerRegistry.get(id) === entry) attachClip(entry, clip);
+    }
+  }
 
   return {
     projection,
@@ -135,37 +193,7 @@ export function createOpenLayersKernel(options = {}) {
       }
       if (!clip) return;
 
-      const layer = entry.layer;
-      const side = clip.side ?? 'left';
-
-      // 在图层绘制前裁剪画布区域：这是卷帘的核心，OL 没有现成组件
-      const onPreRender = (event) => {
-        const context = event.context;
-        const [width, height] = event.frameState.size;
-        const ratio = Math.max(0, Math.min(1, clip.ratio ?? 0.5));
-        const dividerX = Math.round(width * ratio);
-        const startX = side === 'left' ? 0 : dividerX;
-        const clipWidth = side === 'left' ? dividerX : width - dividerX;
-
-        context.save();
-        context.beginPath();
-        context.rect(startX, 0, Math.max(0, clipWidth), height);
-        context.clip();
-      };
-
-      const onPostRender = (event) => {
-        event.context.restore();
-      };
-
-      layer.on('prerender', onPreRender);
-      layer.on('postrender', onPostRender);
-      layer.changed();
-
-      entry.clipOff = () => {
-        layer.un('prerender', onPreRender);
-        layer.un('postrender', onPostRender);
-        layer.changed();
-      };
+      attachClip(entry, clip);
     },
 
     getLayer(id) {
@@ -240,67 +268,74 @@ export function createOpenLayersKernel(options = {}) {
       if (!size?.[0] || !size?.[1]) throw new Error('地图尚未完成布局，无法导出位图');
 
       const previousRatio = map.getPixelRatio();
-      map.setPixelRatio(scale);
+      // 卷帘裁剪是 canvas 级的，导出前先摘掉，否则只能导出一半地图
+      const suspendedClips = suspendClips();
 
-      // 等一次完整渲染：pixelRatio 变化后图层会被标记为脏数据，renderSync 会同步重绘
-      await new Promise((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        };
-        map.once('rendercomplete', done);
+      try {
+        map.setPixelRatio(scale);
+
+        // 等一次完整渲染：pixelRatio 变化后图层会被标记为脏数据，renderSync 会同步重绘
+        await new Promise((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          map.once('rendercomplete', done);
+          map.renderSync();
+          // 兜底：没有任何图层需要重绘时 rendercomplete 不会触发；
+          // 栅格重投影（如 4326 下的卫星影像）较慢，留足重绘时间
+          setTimeout(done, 1200);
+        });
+
+        const mapCanvas = document.createElement('canvas');
+        mapCanvas.width = Math.round(size[0] * scale);
+        mapCanvas.height = Math.round(size[1] * scale);
+        const context = mapCanvas.getContext('2d');
+        context.fillStyle = backgroundColor;
+        context.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+
+        // 逐图层合成：每块画布的 transform 是「画布像素 → CSS 像素」，
+        // 导出画布是 CSS 尺寸的 scale 倍，所以把矩阵整体放大 scale
+        const layerCanvases = map.getViewport().querySelectorAll('.ol-layer canvas, canvas.ol-layer');
+        for (const canvas of layerCanvases) {
+          if (!canvas.width) continue;
+
+          const opacity = canvas.parentNode?.style.opacity || canvas.style.opacity;
+          context.globalAlpha = opacity ? Number(opacity) : 1;
+
+          let matrix = null;
+          const transform = canvas.style.transform;
+          if (transform) {
+            matrix = transform.match(/^matrix\(([^()]*)\)$/)?.[1].split(',').map(Number) ?? null;
+          }
+          if (!matrix) {
+            const cssWidth = parseFloat(canvas.style.width) || size[0];
+            const cssHeight = parseFloat(canvas.style.height) || size[1];
+            matrix = [cssWidth / canvas.width, 0, 0, cssHeight / canvas.height, 0, 0];
+          }
+          context.setTransform(
+            matrix[0] * scale,
+            matrix[1] * scale,
+            matrix[2] * scale,
+            matrix[3] * scale,
+            matrix[4] * scale,
+            matrix[5] * scale
+          );
+          context.drawImage(canvas, 0, 0);
+        }
+
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.globalAlpha = 1;
+
+        return mapCanvas.toDataURL('image/png');
+      } finally {
+        // 先恢复卷帘裁剪，再还原屏幕渲染倍率，保证页面上的裁剪效果不丢
+        resumeClips(suspendedClips);
+        map.setPixelRatio(previousRatio);
         map.renderSync();
-        // 兜底：没有任何图层需要重绘时 rendercomplete 不会触发
-        setTimeout(done, 400);
-      });
-
-      const mapCanvas = document.createElement('canvas');
-      mapCanvas.width = Math.round(size[0] * scale);
-      mapCanvas.height = Math.round(size[1] * scale);
-      const context = mapCanvas.getContext('2d');
-      context.fillStyle = backgroundColor;
-      context.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
-
-      // 逐图层合成：每块画布的 transform 是「画布像素 → CSS 像素」，
-      // 导出画布是 CSS 尺寸的 scale 倍，所以把矩阵整体放大 scale
-      const layerCanvases = map.getViewport().querySelectorAll('.ol-layer canvas, canvas.ol-layer');
-      for (const canvas of layerCanvases) {
-        if (!canvas.width) continue;
-
-        const opacity = canvas.parentNode?.style.opacity || canvas.style.opacity;
-        context.globalAlpha = opacity ? Number(opacity) : 1;
-
-        let matrix = null;
-        const transform = canvas.style.transform;
-        if (transform) {
-          matrix = transform.match(/^matrix\(([^()]*)\)$/)?.[1].split(',').map(Number) ?? null;
-        }
-        if (!matrix) {
-          const cssWidth = parseFloat(canvas.style.width) || size[0];
-          const cssHeight = parseFloat(canvas.style.height) || size[1];
-          matrix = [cssWidth / canvas.width, 0, 0, cssHeight / canvas.height, 0, 0];
-        }
-        context.setTransform(
-          matrix[0] * scale,
-          matrix[1] * scale,
-          matrix[2] * scale,
-          matrix[3] * scale,
-          matrix[4] * scale,
-          matrix[5] * scale
-        );
-        context.drawImage(canvas, 0, 0);
       }
-
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.globalAlpha = 1;
-
-      // 还原屏幕渲染倍率，避免导出后地图变模糊/变卡
-      map.setPixelRatio(previousRatio);
-      map.renderSync();
-
-      return mapCanvas.toDataURL('image/png');
     },
 
     /** 视图旋转角（弧度） */
@@ -344,10 +379,11 @@ export function createOpenLayersKernel(options = {}) {
       return coordinate ? map.getPixelFromCoordinate(coordinate) : null;
     },
 
-    /** 像素拾取要素；hitTolerance 对细线和小面很关键 */
+    /** 像素拾取要素；hitTolerance 对细线和小面很关键，layerFilter 用于只拾取指定图层 */
     pickFeatureAt(pixel, pickOptions = {}) {
       return map.forEachFeatureAtPixel(pixel, (feature) => feature, {
         hitTolerance: pickOptions.hitTolerance ?? 4,
+        layerFilter: pickOptions.layerFilter,
       }) ?? null;
     },
 

@@ -20,7 +20,7 @@ function noteTile() {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/** 三套底图：浅色（带注记）、地形（带两个子项）、深色 */
+/** 三套底图：浅色（离线，带注记）、地形（在线）、卫星影像（在线） */
 export function createDemoBasemaps() {
   return [
     {
@@ -34,20 +34,55 @@ export function createDemoBasemaps() {
       ],
     },
     {
+      id: 'street',
+      label: '街道图',
+      color: '#e8eef2',
+      type: 'TileLayer',
+      // Esri 街道图：道路、铁路、城市与地名标注（Web Mercator，4326 下自动重投影）
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      projection: 'EPSG:3857',
+      crossOrigin: 'anonymous',
+      thumbnail:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/2/1/3',
+    },
+    {
       id: 'terrain',
       label: '地形',
       color: '#dfe7dd',
+      // 真实地形底图：晕渲地貌与地形图（Web Mercator，4326 视图下自动重投影）
       children: [
-        { id: 'terrain-standard', label: '标准', type: 'TileLayer', url: solidTile('#dfe7dd') },
-        { id: 'terrain-hd', label: '高清', type: 'TileLayer', url: solidTile('#c9dbc4') },
+        {
+          id: 'terrain-relief',
+          label: '晕渲',
+          type: 'TileLayer',
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}',
+          projection: 'EPSG:3857',
+          crossOrigin: 'anonymous',
+        },
+        {
+          id: 'terrain-topo',
+          label: '地形图',
+          type: 'TileLayer',
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+          projection: 'EPSG:3857',
+          crossOrigin: 'anonymous',
+        },
       ],
+      thumbnail:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/2/1/3',
     },
     {
-      id: 'dark',
-      label: '深色',
-      color: '#1f2937',
+      id: 'satellite',
+      label: '卫星影像',
+      color: '#274b3a',
       type: 'TileLayer',
-      url: solidTile('#1f2937'),
+      // Esri World Imagery：Web Mercator 瓦片；4326 视图下由 OL 自动重投影
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      projection: 'EPSG:3857',
+      // 影像服务支持 CORS，出图合成不会污染画布
+      crossOrigin: 'anonymous',
+      thumbnail:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/2/1/3',
     },
   ];
 }

@@ -38,10 +38,15 @@ export function toFeaturePayload(features = []) {
  * 第一段：查询 + 缓冲
  * 谓词用 contains 而不是 intersects：后者会把共享边界的相邻省一起命中，
  * 结果就不是「只缓冲选中的省」了
- * @param {{ selected: object|null, distance?: number }} options
+ * useSource=true 时直接缓冲传入的源（如绘制出来的面），不做省级查询
+ * @param {{ selected: object|null, distance?: number, useSource?: boolean }} options
  */
-export function createBufferSteps({ selected, distance = DEFAULT_BUFFER_DISTANCE } = {}) {
+export function createBufferSteps({ selected, distance = DEFAULT_BUFFER_DISTANCE, useSource = false } = {}) {
   if (!selected?.geometry) return [];
+
+  if (useSource) {
+    return [{ op: 'buffer', params: { distance } }];
+  }
 
   return [
     {
