@@ -1,0 +1,101 @@
+{
+  "type": "FeatureCollection",
+  "name": "demo-farmland",
+  "metadata": {
+    "note": "演示数据：全国尺度粗粒度永久基本农田集中区示意，非真实划定成果"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "farmland-north-china",
+      "properties": { "name": "华北平原永久基本农田集中区", "category": "永久基本农田" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [114.0, 34.2],
+            [115.25, 34.2],
+            [115.3, 36.6],
+            [115.2, 38.6],
+            [114.3, 38.4],
+            [114.0, 34.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "farmland-northeast",
+      "properties": { "name": "东北平原永久基本农田集中区", "category": "永久基本农田" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [122.0, 42.4],
+            [124.8, 42.0],
+            [127.8, 44.8],
+            [127.2, 46.4],
+            [124.3, 46.2],
+            [121.8, 44.5],
+            [122.0, 42.4]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "farmland-yangtze",
+      "properties": { "name": "长江中下游永久基本农田集中区", "category": "永久基本农田" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [112.5, 29.2],
+            [117.0, 28.9],
+            [120.6, 30.6],
+            [119.8, 31.5],
+            [116.0, 31.6],
+            [112.8, 30.8],
+            [112.5, 29.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "farmland-sichuan",
+      "properties": { "name": "四川盆地永久基本农田集中区", "category": "永久基本农田" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [104.0, 29.4],
+            [107.0, 29.2],
+            [108.0, 31.0],
+            [106.0, 31.8],
+            [104.2, 30.8],
+            [104.0, 29.4]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "farmland-fenwei",
+      "properties": { "name": "汾渭平原永久基本农田集中区", "category": "永久基本农田" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [107.5, 34.7],
+            [110.5, 34.5],
+            [111.6, 36.8],
+            [109.2, 37.0],
+            [107.2, 36.0],
+            [107.5, 34.7]
+          ]
+        ]
+      }
+    }
+  ]
+}

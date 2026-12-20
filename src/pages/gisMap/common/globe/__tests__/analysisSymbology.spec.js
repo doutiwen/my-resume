@@ -6,11 +6,14 @@ import {
   COVERAGE_COLUMN_BASE,
   COVERAGE_COLUMN_RANGE,
   buildCoverageEntries,
+  buildPreflightEntries,
   buildProvinceColorMap,
   bufferHeightForDistance,
   coverageColumnHeight,
   easeOutCubic,
+  preflightColorOf,
 } from '../analysisSymbology.js';
+import { CONTROL_LAYERS, LAND_USE_CATEGORIES } from '../../domain/landUse.js';
 
 const square = (x, y, size) => ({
   type: 'Polygon',
@@ -72,5 +75,42 @@ describe('分析组：分析结果 3D 符号化', () => {
     expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 6);
     expect(easeOutCubic(-1)).toBe(0);
     expect(easeOutCubic(2)).toBe(1);
+  });
+
+  it('分析5 预检占压类型配色与业务字典一致，未知类型回退暖色板', () => {
+    expect(preflightColorOf('耕地')).toBe(LAND_USE_CATEGORIES.耕地.color);
+    expect(preflightColorOf('永久基本农田')).toBe(CONTROL_LAYERS.永久基本农田.color);
+    expect(preflightColorOf('未知类型')).toBe(ANALYSIS_COLORS[0]);
+  });
+
+  it('分析6 预检占压图斑按类型着色、按面积计算柱高、占比与顶部标签', () => {
+    const features = [
+      {
+        id: 'lu-frag',
+        geometry: square(115, 36, 1),
+        properties: { overlay: { category: '耕地', layerName: '现状地类' } },
+      },
+      {
+        id: 'fm-frag',
+        geometry: square(115, 36, 0.5),
+        properties: { overlay: { category: '永久基本农田', layerName: '永久基本农田' } },
+      },
+    ];
+    const { entries, totalArea, topIds } = buildPreflightEntries(features, { labelLimit: 1 });
+
+    expect(entries).toHaveLength(2);
+    expect(totalArea).toBeGreaterThan(0);
+    const farmland = entries.find((entry) => entry.category === '耕地');
+    const basic = entries.find((entry) => entry.category === '永久基本农田');
+    expect(farmland.color).toBe(LAND_USE_CATEGORIES.耕地.color);
+    expect(basic.color).toBe(CONTROL_LAYERS.永久基本农田.color);
+    expect(farmland.area).toBeGreaterThan(basic.area);
+    expect(farmland.height).toBeGreaterThan(basic.height);
+    expect(farmland.label).toContain('耕地');
+    expect(farmland.label).toContain('公顷');
+    expect(farmland.percent + basic.percent).toBeCloseTo(100, 1);
+    // 仅面积最大的图斑带顶部标签
+    expect(topIds.has('lu-frag')).toBe(true);
+    expect(topIds.has('fm-frag')).toBe(false);
   });
 });

@@ -48,9 +48,13 @@ export function createOpenLayersKernel(options = {}) {
   if (!container) throw new Error('OpenLayers 内核需要 container');
 
   const projection = options.projection ?? ProjectionCode.EPSG_4326;
+  // CGCS2000 与 WGS 84 经纬度等价：内核对外保留 4490 标签，
+  // OpenLayers 内部复用内置的 EPSG:4326，避免依赖外部 proj4 注册
+  const viewProjection =
+    projection === ProjectionCode.EPSG_4490 ? ProjectionCode.EPSG_4326 : projection;
 
   const view = new View({
-    projection,
+    projection: viewProjection,
     center: lonLatToView(options.center ?? DEFAULT_CENTER, projection),
     zoom: options.zoom ?? DEFAULT_ZOOM,
     // 经纬度视图的缩放层级不是整数，关掉分辨率约束才能平滑缩放
@@ -137,7 +141,7 @@ export function createOpenLayersKernel(options = {}) {
       // 同 id 重复添加时先移除，避免出现同名图层
       if (layerRegistry.has(spec.id)) this.removeLayer(spec.id);
 
-      const layer = createLayerFromSpec(spec, { projection });
+      const layer = createLayerFromSpec(spec, { projection: viewProjection });
       map.addLayer(layer);
       layerRegistry.set(spec.id, { layer, spec });
       return layer;
@@ -412,7 +416,7 @@ export function createOpenLayersKernel(options = {}) {
     createDrawSession(drawType, drawOptions = {}) {
       const { layerId, ...rest } = drawOptions;
       const source = layerId ? layerRegistry.get(layerId)?.layer?.getSource() : undefined;
-      return createOlDrawSession({ map, drawType, projection, source, ...rest });
+      return createOlDrawSession({ map, drawType, projection: viewProjection, source, ...rest });
     },
 
     // ---------- 生命周期 ----------

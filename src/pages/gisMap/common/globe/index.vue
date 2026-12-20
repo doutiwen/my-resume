@@ -8,42 +8,155 @@
     </div>
 
     <section class="globe-view__panel">
-      <h2 class="globe-view__title">地球视图</h2>
-      <label class="globe-view__switch">
-        <input v-model="showCities" type="checkbox" />
-        城市
-      </label>
-      <label class="globe-view__switch">
-        <input v-model="showProvinceLabels" type="checkbox" />
-        省名
-      </label>
-      <label class="globe-view__switch">
-        <input v-model="showRoads" type="checkbox" />
-        路网（放大后显示）
-      </label>
-      <label class="globe-view__switch">
-        <input v-model="showColumns" type="checkbox" />
-        3D 柱体（按面积）
-      </label>
-      <label class="globe-view__switch">
-        <input v-model="showFlows" type="checkbox" />
-        城市流向弧线
-      </label>
-      <p v-if="showFlows" class="globe-view__tip">弧线为示意流向：流光从起点飞向终点</p>
-      <p
-        v-if="analysisOverlay?.features?.length || analysisOverlay?.bufferFeatures?.length"
-        class="globe-view__tip"
-      >
-        分析结果：颜色=省份，柱高=覆盖面积；淡橙体为缓冲范围
-      </p>
-      <p v-if="pickedCoverage" class="globe-view__coverage">
-        {{ pickedCoverage.name }} · 覆盖 {{ pickedCoverage.areaText }}（{{ pickedCoverage.percent }}%）
-      </p>
-      <p v-if="selected" class="globe-view__selected">
-        {{ selected.name }}
-        <span v-if="selected.area"> · {{ formatArea(selected.area) }}</span>
-      </p>
-      <p v-else-if="!pickedCoverage" class="globe-view__tip">点击省份、城市或分析柱体查看信息</p>
+      <header class="globe-view__panel-head">
+        <div>
+          <p class="globe-view__kicker">WEBGIS · 用地合规一张图</p>
+          <h2 class="globe-view__title">地球视图</h2>
+        </div>
+        <button
+          type="button"
+          class="globe-view__collapse"
+          :aria-expanded="!panelCollapsed"
+          :aria-label="panelCollapsed ? '展开地球面板' : '收起地球面板'"
+          @click="panelCollapsed = !panelCollapsed"
+        >
+          {{ panelCollapsed ? '展开' : '收起' }}
+        </button>
+      </header>
+      <div v-show="!panelCollapsed" class="globe-view__panel-body">
+        <div class="globe-view__actions">
+          <button type="button" class="globe-view__demo-btn" @click="emit('use-demo', 'A')">
+            示例 A
+          </button>
+          <button type="button" class="globe-view__demo-btn" @click="emit('use-demo', 'B')">
+            示例 B
+          </button>
+          <button type="button" class="globe-view__guide-btn" @click="emit('run-guide')">
+            一键体验
+          </button>
+          <button type="button" class="globe-view__primary-btn" @click="emit('open-analysis')">
+            合规预检
+          </button>
+        </div>
+
+        <p v-if="parcel" class="globe-view__parcel">拟用地：{{ parcel.name }}</p>
+
+        <div class="globe-view__field">
+          <label class="globe-view__label" for="globe-basemap">底图</label>
+          <select
+            id="globe-basemap"
+            class="globe-view__select"
+            :value="basemapId"
+            @change="onBasemapSelect"
+          >
+            <option value="satellite">卫星影像</option>
+            <option value="street">街道图</option>
+            <option value="terrain">地形</option>
+            <option value="light">浅色</option>
+          </select>
+        </div>
+
+        <div class="globe-view__field">
+          <span class="globe-view__label">专题图层</span>
+          <div class="globe-view__layers">
+            <label v-for="layer in CHECK_LAYERS" :key="layer.key" class="globe-view__check">
+              <input
+                type="checkbox"
+                :checked="isLayerVisible(layer.key)"
+                @change="onToggleLayer(layer.key, $event.target.checked)"
+              />
+              <span>{{ layer.name }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="globe-view__field">
+          <label class="globe-view__label" for="globe-opacity">专题透明度</label>
+          <input
+            id="globe-opacity"
+            class="globe-view__range"
+            type="range"
+            min="0.3"
+            max="1"
+            step="0.05"
+            :value="opacity"
+            @input="onOpacityInput"
+          />
+        </div>
+
+        <p class="globe-view__note">
+          三维球体采用 WGS 84；二维投影设置仅作用于地图。绘制 / 测量 / 标注 / 出图请切回地图。
+        </p>
+
+        <details class="globe-view__more">
+          <summary>背景参考与演示</summary>
+          <label class="globe-view__check">
+            <input v-model="showProvinceLabels" type="checkbox" />
+            <span>省名</span>
+          </label>
+          <label class="globe-view__check">
+            <input v-model="showCities" type="checkbox" />
+            <span>城市</span>
+          </label>
+          <label class="globe-view__check">
+            <input v-model="showRoads" type="checkbox" />
+            <span>路网</span>
+          </label>
+          <label class="globe-view__check">
+            <input v-model="showColumns" type="checkbox" />
+            <span>省份面积柱体（演示）</span>
+          </label>
+        </details>
+
+        <label v-if="hasAnalysisResult" class="globe-view__check globe-view__focus">
+          <input v-model="focusPreflight" type="checkbox" />
+          <span>只看预检结果</span>
+        </label>
+        <div v-if="analysisOverlay?.conclusion" class="globe-view__result">
+          <p class="globe-view__coverage">预检结论：{{ analysisOverlay.conclusion.title }}</p>
+          <p v-if="analysisOverlay.score" class="globe-view__tip">
+            综合得分 {{ scoreText(analysisOverlay.score) }}
+            <template v-if="analysisOverlay.keyFactor">
+              · 关键因素：{{ analysisOverlay.keyFactor }}
+            </template>
+          </p>
+          <p
+            v-if="analysisOverlay.features?.length || analysisOverlay.bufferFeatures?.length"
+            class="globe-view__tip"
+          >
+            颜色=占压类型，柱高=占压面积；淡橙体为外扩范围
+          </p>
+        </div>
+
+        <div v-if="suggestion" class="globe-view__suggestion">
+          <p class="globe-view__suggestion-title">避让建议方案</p>
+          <p class="globe-view__tip">
+            剩余 {{ suggestion.areaText ?? formatArea(suggestion.area) }}
+            <template v-if="suggestion.avoidance?.remainingRatioText">
+              （{{ suggestion.avoidance.remainingRatioText }}）
+            </template>
+            · 绿色边界
+          </p>
+          <p v-if="suggestion.score" class="globe-view__tip">
+            建议方案得分 {{ scoreText(suggestion.score) }}
+          </p>
+          <p v-if="suggestion.conclusion" class="globe-view__tip">
+            建议结论：{{ suggestion.conclusion.title }}
+          </p>
+        </div>
+
+        <p v-if="comparison" class="globe-view__compare">{{ comparison.summary }}</p>
+        <p v-if="pickedCoverage" class="globe-view__coverage">
+          {{ pickedCoverage.name }} · 占压 {{ pickedCoverage.areaText }}（{{ pickedCoverage.percent }}%）
+        </p>
+        <p v-if="selected" class="globe-view__selected">
+          {{ selected.name }}
+          <span v-if="selected.area"> · {{ formatArea(selected.area) }}</span>
+        </p>
+        <p v-else-if="!pickedCoverage && !parcel" class="globe-view__tip">
+          点击省份、示例地块或预检柱体查看信息
+        </p>
+      </div>
     </section>
 
     <p v-if="error" class="globe-view__error">{{ error }}</p>
@@ -52,15 +165,15 @@
 </template>
 
 <script setup>
-  import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import {
     MAX_COLUMN_HEIGHT,
-    buildFlowArcPoints,
     columnHeightForArea,
   } from './globeMath.js';
-  import { createFlowArcMaterialProperty } from './flowArcMaterial.js';
+  import { CHECK_LAYERS } from '../demo/resourceLayers.js';
+  import { LAND_USE_CATEGORIES, PARCEL_STYLE } from '../domain/landUse.js';
   import {
-    buildCoverageEntries,
+    buildPreflightEntries,
     bufferHeightForDistance,
     easeOutCubic,
   } from './analysisSymbology.js';
@@ -70,18 +183,35 @@
   const props = defineProps({
     /** 省级要素：{ id, properties, geometry }，经纬度 GeoJSON */
     features: { type: Array, default: () => [] },
+    /** 与二维共享的资源专题数据：landuse / farmland / ecoRedline / urbanBoundary / parcels */
+    resourceData: { type: Object, default: null },
+    /** 专题图层显隐状态，与二维右侧图层控制共用 */
+    layerVisibility: { type: Object, default: () => ({}) },
     /** 与二维地图共享的选中 id */
     selectedId: { type: [String, Number], default: null },
-    /** 二维空间分析的交集结果，切到地球后直接叠加 */
+    /** 二维合规预检结果：{ features, bufferFeatures, conclusion, score, keyFactor } */
     analysisOverlay: { type: Object, default: null },
+    /** 智能避让建议：含 parcelGeometry、避让图斑、结论与得分 */
+    suggestion: { type: Object, default: null },
+    /** 双方案比选摘要 */
+    comparison: { type: Object, default: null },
+    /** 当前拟用地范围：{ id, name, geometry }，在地球上高亮边界并用于方案 B 定位 */
+    parcel: { type: Object, default: null },
     /** 与二维地图同步的底图 id */
     basemapId: { type: String, default: 'satellite' },
-    choropleth: { type: Boolean, default: true },
     opacity: { type: Number, default: 0.72 },
-    choroplethColors: { type: Array, default: () => [] },
   });
 
-  const emit = defineEmits(['select']);
+  const emit = defineEmits([
+    'select',
+    'select-parcel',
+    'toggle-layer',
+    'opacity-change',
+    'basemap-change',
+    'use-demo',
+    'run-guide',
+    'open-analysis',
+  ]);
 
   /** 主要城市：major 城市在初始视角就显示标注，其余放大后显示 */
   const CITIES = [
@@ -111,21 +241,6 @@
     { name: '台北', lon: 121.565, lat: 25.033 },
   ];
 
-  /** 流向弧线的示意线路：[起点城市, 终点城市]，方向由起点指向终点 */
-  const FLOW_ROUTES = [
-    ['北京', '上海'],
-    ['北京', '广州'],
-    ['北京', '成都'],
-    ['北京', '西安'],
-    ['北京', '武汉'],
-    ['上海', '广州'],
-    ['上海', '成都'],
-    ['上海', '武汉'],
-    ['广州', '重庆'],
-    ['广州', '成都'],
-    ['成都', '西安'],
-    ['武汉', '西安'],
-  ];
   /** 覆盖碎片柱体生长动画时长（毫秒） */
   const ANALYSIS_GROW_MS = 550;
 
@@ -141,11 +256,21 @@
   const containerRef = ref(null);
   const loading = ref(true);
   const error = ref('');
-  const showCities = ref(true);
+  const panelCollapsed = ref(false);
+  /** 背景参考层默认关闭，避免旧版“省级面积演示”抢走业务专题语义 */
+  const showCities = ref(false);
   const showProvinceLabels = ref(true);
-  const showRoads = ref(true);
-  const showColumns = ref(true);
-  const showFlows = ref(true);
+  const showRoads = ref(false);
+  const showColumns = ref(false);
+  /** 有预检结果时默认聚焦结果，隐藏省份参考与背景要素 */
+  const focusPreflight = ref(true);
+  const hasAnalysisResult = computed(() =>
+    Boolean(
+      props.analysisOverlay?.features?.length ||
+        props.analysisOverlay?.bufferFeatures?.length ||
+        props.analysisOverlay?.conclusion
+    )
+  );
   const selected = ref(null);
   /** 点击分析柱体后展示的覆盖信息 */
   const pickedCoverage = ref(null);
@@ -160,10 +285,14 @@
   let provinceDataSource = null;
   let analysisDataSource = null;
   let analysisBufferDataSource = null;
+  /** 专题图层数据源：key → { source, def } */
+  const thematicSources = new Map();
+  let thematicLoading = false;
   let cityEntities = [];
   let provinceLabelEntities = [];
-  let flowEntities = [];
   let columnEdgeEntities = [];
+  let parcelEntities = [];
+  let suggestionEntities = [];
   let analysisEdgeEntities = [];
   /** 分析碎片 entity id → 覆盖信息，点击柱体时读取 */
   let analysisInfoById = new Map();
@@ -251,7 +380,7 @@
     highlighted = entity;
     highlightedMaterial = entity.polygon.material;
     entity.polygon.material = new cesium.ColorMaterialProperty(
-      cesium.Color.fromCssColorString('#22d3ee').withAlpha(showColumns.value ? 0.85 : 0.5)
+      cesium.Color.fromCssColorString('#22d3ee').withAlpha(showColumns.value ? 0.85 : 0.24)
     );
   }
 
@@ -283,47 +412,18 @@
     );
   }
 
-  function computeBreaks() {
-    const values = props.features
-      .map((feature) => feature.properties?.area ?? 0)
-      .sort((a, b) => a - b);
-    if (!values.length) return [];
-    const steps = Math.max(props.choroplethColors.length, 2);
-    const breaks = [];
-    for (let i = 1; i < steps; i += 1) {
-      breaks.push(values[Math.min(values.length - 1, Math.floor((i / steps) * values.length))]);
-    }
-    return breaks;
-  }
-
-  function colorForArea(area, breaks) {
-    const colors = props.choroplethColors;
-    if (!colors.length) return '#0fdc78';
-    let index = breaks.findIndex((breakValue) => area <= breakValue);
-    if (index === -1) index = breaks.length;
-    return colors[Math.min(index, colors.length - 1)];
-  }
-
-  /** 应用二维地图同一套分级设色/透明度 */
+  /** 省份作为浅色行政区参考底图，不再按面积分级设色 */
   function applyProvinceStyle() {
     if (!provinceDataSource || !cesium) return;
     clearHighlight();
-    const breaks = props.choropleth ? computeBreaks() : [];
     const columns = showColumns.value;
 
     provinceDataSource.entities.values.forEach((entity) => {
       if (!entity.polygon) return;
-      const color = props.choropleth
-        ? cesium.Color.fromCssColorString(colorForArea(readProperty(entity, 'area') ?? 0, breaks))
-        : cesium.Color.fromCssColorString('#0fdc78');
-      // 拉伸成柱体时用更实的材质，并关闭 Cesium 自带的 polygon 轮廓线：
-      // 1px 轮廓叠在半透明侧面上会出现断断续续的虚线感，清晰顶边改由顶面折线勾勒
-      const alpha = columns
-        ? Math.max(props.choropleth ? props.opacity : 0.82, 0.85)
-        : props.choropleth
-          ? props.opacity
-          : 0.14 * props.opacity;
-      entity.polygon.material = new cesium.ColorMaterialProperty(color.withAlpha(alpha));
+      const color = cesium.Color.fromCssColorString('#94a3b8');
+      entity.polygon.material = new cesium.ColorMaterialProperty(
+        color.withAlpha(columns ? 0.5 : 0.08)
+      );
       entity.polygon.outline = !columns;
     });
 
@@ -335,6 +435,106 @@
       };
       highlightEntity(target);
     }
+  }
+
+  /** 专题图层基准色与描边色：与二维地图、图例、业务字典共用 */
+  function thematicColorOf(key, category) {
+    if (key === 'landuse') {
+      return LAND_USE_CATEGORIES[category] ?? { color: '#94a3b8', strokeColor: '#64748b' };
+    }
+    if (key === 'farmland') return { color: '#F59E0B', strokeColor: '#B45309' };
+    if (key === 'ecoRedline') return { color: '#DC2626', strokeColor: '#991B1B' };
+    return { color: '#2563EB', strokeColor: '#1D4ED8' };
+  }
+
+  function thematicAlphaOf(key) {
+    const opacity = Number.isFinite(props.opacity) ? props.opacity : 0.72;
+    return key === 'landuse'
+      ? Math.max(0.18, Math.min(0.78, opacity * 0.68))
+      : Math.max(0.1, Math.min(0.5, opacity * 0.42));
+  }
+
+  /** 更新单个专题图层的材质透明度与分类颜色 */
+  function applyThematicStyleFor(key) {
+    const entry = thematicSources.get(key);
+    if (!entry || !cesium) return;
+    const alpha = thematicAlphaOf(key);
+    entry.source.entities.values.forEach((entity) => {
+      if (!entity.polygon) return;
+      const category = readProperty(entity, 'category') || entry.def.name;
+      const meta = thematicColorOf(key, category);
+      entity.polygon.material = new cesium.ColorMaterialProperty(
+        cesium.Color.fromCssColorString(meta.color).withAlpha(alpha)
+      );
+      entity.polygon.outline = true;
+    });
+  }
+
+  /** 应用全部专题图层显隐（与二维右侧控制卡共享 layerVisibility；聚焦预检时隐藏专题参考） */
+  function applyThematicVisibility() {
+    const focus = hasAnalysisResult.value && focusPreflight.value;
+    for (const [key, entry] of thematicSources.entries()) {
+      entry.source.show = !focus && props.layerVisibility?.[key] !== false;
+    }
+  }
+
+  /** 加载与二维同一套资源专题图层（现状地类、永久基本农田、生态保护红线、城镇开发边界） */
+  async function loadThematicLayers() {
+    if (!viewer || !cesium || !props.resourceData || thematicLoading) return;
+    thematicLoading = true;
+    try {
+      const data = props.resourceData;
+      const defs = [
+        { key: 'landuse', name: '现状地类', features: data.landuse ?? [] },
+        { key: 'farmland', name: '永久基本农田', features: data.farmland ?? [] },
+        { key: 'ecoRedline', name: '生态保护红线', features: data.ecoRedline ?? [] },
+        { key: 'urbanBoundary', name: '城镇开发边界', features: data.urbanBoundary ?? [] },
+      ];
+      for (const def of defs) {
+        if (!def.features.length || thematicSources.has(def.key)) continue;
+        const category = def.key === 'landuse' ? '耕地' : def.name;
+        const meta = thematicColorOf(def.key, category);
+        const source = await cesium.GeoJsonDataSource.load(toFeatureCollection(def.features), {
+          clampToGround: true,
+          stroke: cesium.Color.fromCssColorString(meta.strokeColor),
+          fill: cesium.Color.fromCssColorString(meta.color).withAlpha(thematicAlphaOf(def.key)),
+          strokeWidth: def.key === 'landuse' ? 1.2 : 1.8,
+        });
+        if (!viewer) return;
+        viewer.dataSources.add(source);
+        thematicSources.set(def.key, { source, def });
+        applyThematicStyleFor(def.key);
+      }
+      applyThematicVisibility();
+    } finally {
+      thematicLoading = false;
+    }
+  }
+
+  function applyThematicStyles() {
+    for (const key of thematicSources.keys()) applyThematicStyleFor(key);
+  }
+
+  function scoreText(score) {
+    if (!score) return '';
+    const value = Number(score.score);
+    return `${Number.isFinite(value) ? value.toFixed(1) : score.score} 分 · ${score.gradeLabel}（${score.templateName}）`;
+  }
+
+  function isLayerVisible(key) {
+    return props.layerVisibility?.[key] !== false;
+  }
+
+  function onToggleLayer(key, checked) {
+    emit('toggle-layer', { key, checked });
+  }
+
+  function onOpacityInput(event) {
+    emit('opacity-change', Number(event.target.value));
+  }
+
+  function onBasemapSelect(event) {
+    emit('basemap-change', event.target.value);
   }
 
   function removeColumnEdges() {
@@ -435,6 +635,20 @@
     });
   }
 
+  /** 取多边形数组（含 MultiPolygon） */
+  function polygonsOfGeometry(geometry) {
+    if (geometry?.type === 'Polygon') return [geometry.coordinates];
+    if (geometry?.type === 'MultiPolygon') return geometry.coordinates;
+    return [];
+  }
+
+  /** 取多边形外环（含 MultiPolygon） */
+  function exteriorRings(geometry) {
+    return polygonsOfGeometry(geometry)
+      .map((polygon) => polygon?.[0])
+      .filter((ring) => ring?.length);
+  }
+
   function centroidOfGeometry(geometry) {
     const rings =
       geometry?.type === 'Polygon'
@@ -464,7 +678,7 @@
           label: {
             text: feature.properties?.name ?? '',
             font: '600 14px "Microsoft YaHei", sans-serif',
-            fillColor: cesium.Color.fromCssColorString('#fbbf24'),
+            fillColor: cesium.Color.fromCssColorString('#f8fafc'),
             outlineColor: cesium.Color.fromCssColorString('#0f172a'),
             outlineWidth: 3,
             style: cesium.LabelStyle.FILL_AND_OUTLINE,
@@ -513,51 +727,16 @@
     });
   }
 
-  /** 沿示意线路绘制高抛的流向弧线：整条线保留淡色底光，流光从起点滑向终点 */
-  function addFlowArcs() {
-    if (!viewer || !cesium) return;
-    const byName = new Map(CITIES.map((city) => [city.name, city]));
-    const created = [];
-
-    FLOW_ROUTES.forEach(([fromName, toName], routeIndex) => {
-      const from = byName.get(fromName);
-      const to = byName.get(toName);
-      if (!from || !to) return;
-
-      const positions = buildFlowArcPoints([from.lon, from.lat], [to.lon, to.lat]).map(
-        ([lon, lat, height]) => cesium.Cartesian3.fromDegrees(lon, lat, height)
-      );
-
-      const entity = viewer.entities.add({
-        properties: { kind: 'flow' },
-        polyline: {
-          positions,
-          width: 5,
-          material: createFlowArcMaterialProperty(cesium, {
-            // 每条线路错开相位，避免所有弧线同时高亮
-            phase: (routeIndex / FLOW_ROUTES.length) * 2.0,
-          }),
-          // 采样点已经带高度，按直线段连起来即可，不要再让 Cesium 重算测地线
-          arcType: cesium.ArcType.NONE,
-        },
-      });
-      entity.show = showFlows.value;
-      created.push(entity);
-    });
-
-    flowEntities = created;
-  }
-
   function bindClick() {
     clickHandler = new cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     clickHandler.setInputAction((movement) => {
       const picked = viewer.scene.pick(movement.position);
       const entity = picked?.id;
       const kind = readProperty(entity, 'kind');
-      // 点在流向弧线、柱体顶边、分析标签等辅助要素上不应清空当前省份选中
+      // 点在建议边界、柱体顶边、分析标签等辅助要素上不应清空当前选中
       if (
         entity &&
-        (kind === 'flow' ||
+        (kind === 'suggestion' ||
           kind === 'column-edge' ||
           kind === 'analysis-edge' ||
           kind === 'analysis-label')
@@ -573,6 +752,13 @@
       const name = readProperty(entity, 'name');
       if (!entity || !name) {
         clearSelection();
+        return;
+      }
+
+      // 点击示例地块：与二维保持一致，选中为当前拟用地范围
+      const parcelId = readProperty(entity, 'parcelId');
+      if (parcelId) {
+        emit('select-parcel', { id: parcelId, name });
         return;
       }
 
@@ -639,7 +825,196 @@
     analysisAnimationFrame = requestAnimationFrame(step);
   }
 
-  /** 分析结果的 3D 表达：缓冲范围半透明体，覆盖碎片按省份着色并拉伸，带顶部标签与生长动画 */
+  /** 根据是否聚焦预检结果，控制背景省份/城市/路网与专题参考层的显示 */
+  function applyFocusMode() {
+    if (!viewer || !cesium) return;
+    const focus = hasAnalysisResult.value && focusPreflight.value;
+    const showBaseExtras = !focus;
+
+    if (provinceDataSource) provinceDataSource.show = showBaseExtras;
+    if (transportLayer) transportLayer.show = showBaseExtras && showRoads.value;
+    cityEntities.forEach((entity) => {
+      entity.show = showBaseExtras && showCities.value;
+    });
+    provinceLabelEntities.forEach((entity) => {
+      entity.show = showBaseExtras && showProvinceLabels.value;
+    });
+    columnEdgeEntities.forEach((entity) => {
+      entity.show = showBaseExtras;
+    });
+    applyThematicVisibility();
+  }
+
+  function clearParcelOutline() {
+    if (viewer && cesium) {
+      parcelEntities.forEach((entity) => viewer.entities.remove(entity));
+    }
+    parcelEntities = [];
+  }
+
+  /**
+   * 在地球上绘制示例地块与当前拟用地范围：
+   * 与二维同一套示例数据，当前拟用地高亮青色，其余示例地块以浅色虚线轻度展示，可点击切换。
+   */
+  function applyParcelOutline() {
+    if (!viewer || !cesium) return;
+    clearParcelOutline();
+
+    const items = new Map();
+    for (const feature of props.resourceData?.parcels ?? []) {
+      if (!feature?.geometry) continue;
+      items.set(feature.id, {
+        id: feature.id,
+        name: feature.properties?.name ?? '示例地块',
+        geometry: feature.geometry,
+      });
+    }
+    if (props.parcel?.geometry) {
+      items.set(props.parcel.id, {
+        id: props.parcel.id,
+        name: props.parcel.name ?? items.get(props.parcel.id)?.name ?? '拟用地范围',
+        geometry: props.parcel.geometry,
+      });
+    }
+    if (!items.size) return;
+
+    const selectedId = props.parcel?.id ?? null;
+    const selectedStroke = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#22d3ee').withAlpha(0.95)
+    );
+    const selectedFill = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#22d3ee').withAlpha(0.18)
+    );
+    const idleStroke = new cesium.PolylineDashMaterialProperty({
+      color: cesium.Color.fromCssColorString('#f8fafc').withAlpha(0.85),
+      dashLength: 14,
+    });
+    const idleFill = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#f8fafc').withAlpha(0.08)
+    );
+
+    items.forEach((item) => {
+      const isSelected = selectedId != null && String(item.id) === String(selectedId);
+      const properties = { kind: 'parcel', parcelId: item.id, name: item.name };
+
+      exteriorRings(item.geometry).forEach((ring) => {
+        parcelEntities.push(
+          viewer.entities.add({
+            properties,
+            polyline: {
+              positions: ring.map(([lon, lat]) =>
+                cesium.Cartesian3.fromDegrees(lon, lat, isSelected ? 320 : 240)
+              ),
+              width: isSelected ? 3.2 : 2,
+              material: isSelected ? selectedStroke : idleStroke,
+              arcType: cesium.ArcType.NONE,
+            },
+          })
+        );
+      });
+
+      polygonsOfGeometry(item.geometry).forEach((polygon) => {
+        const outer = polygon?.[0];
+        if (!outer?.length) return;
+        const holes = polygon.slice(1).filter((ring) => ring?.length);
+        parcelEntities.push(
+          viewer.entities.add({
+            properties,
+            polygon: {
+              hierarchy: new cesium.PolygonHierarchy(
+                outer.map(([lon, lat]) => cesium.Cartesian3.fromDegrees(lon, lat)),
+                holes.map(
+                  (ring) =>
+                    new cesium.PolygonHierarchy(
+                      ring.map(([lon, lat]) => cesium.Cartesian3.fromDegrees(lon, lat))
+                    )
+                )
+              ),
+              material: isSelected ? selectedFill : idleFill,
+              outline: false,
+            },
+          })
+        );
+      });
+    });
+  }
+
+  function clearSuggestionEntities() {
+    if (viewer && cesium) {
+      suggestionEntities.forEach((entity) => viewer.entities.remove(entity));
+    }
+    suggestionEntities = [];
+  }
+
+  /** 在地球上绘制避让建议范围：绿色边界与半透明填充，与二维建议图层一致 */
+  function applySuggestionOutline() {
+    if (!viewer || !cesium) return;
+    clearSuggestionEntities();
+    const geometry = props.suggestion?.parcelGeometry ?? props.suggestion?.geometry;
+    if (!geometry) return;
+
+    const strokeMaterial = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#10b981').withAlpha(0.95)
+    );
+    const fillMaterial = new cesium.ColorMaterialProperty(
+      cesium.Color.fromCssColorString('#10b981').withAlpha(0.22)
+    );
+
+    exteriorRings(geometry).forEach((ring) => {
+      suggestionEntities.push(
+        viewer.entities.add({
+          properties: { kind: 'suggestion' },
+          polyline: {
+            positions: ring.map(([lon, lat]) => cesium.Cartesian3.fromDegrees(lon, lat, 420)),
+            width: 3,
+            material: strokeMaterial,
+            arcType: cesium.ArcType.NONE,
+          },
+        })
+      );
+    });
+
+    polygonsOfGeometry(geometry).forEach((polygon) => {
+      const outer = polygon?.[0];
+      if (!outer?.length) return;
+      const holes = polygon.slice(1).filter((ring) => ring?.length);
+      suggestionEntities.push(
+        viewer.entities.add({
+          properties: { kind: 'suggestion' },
+          polygon: {
+            hierarchy: new cesium.PolygonHierarchy(
+              outer.map(([lon, lat]) => cesium.Cartesian3.fromDegrees(lon, lat)),
+              holes.map(
+                (ring) =>
+                  new cesium.PolygonHierarchy(
+                    ring.map(([lon, lat]) => cesium.Cartesian3.fromDegrees(lon, lat))
+                  )
+              )
+            ),
+            material: fillMaterial,
+            outline: false,
+          },
+        })
+      );
+    });
+  }
+
+  function flyToParcel() {
+    if (!viewer || !cesium || !props.parcel?.geometry) return;
+    const center = centroidOfGeometry(props.parcel.geometry);
+    if (!center) return;
+    viewer.camera.flyTo({
+      destination: cesium.Cartesian3.fromDegrees(center[0], center[1], 600000),
+      orientation: {
+        heading: 0,
+        pitch: cesium.Math.toRadians(-65),
+        roll: 0,
+      },
+      duration: 1.2,
+    });
+  }
+
+  /** 预检结果的 3D 表达：外扩范围半透明体，占压图斑按类型着色并拉伸，带顶部标签与生长动画 */
   async function applyAnalysisOverlay() {
     if (!viewer || !cesium) return;
     cancelAnalysisAnimation();
@@ -656,24 +1031,18 @@
     pickedCoverage.value = null;
 
     const collection = props.analysisOverlay;
-    const overlayFeatures = collection?.features ?? [];
+    const overlayFeatures = collection?.features ?? collection?.overlayFeatures ?? [];
     const bufferFeatures = collection?.bufferFeatures ?? [];
-    if (!overlayFeatures.length && !bufferFeatures.length) return;
+    if (!overlayFeatures.length && !bufferFeatures.length) {
+      applyFocusMode();
+      // 方案 B 等未触发占压的情形：仍然定位到拟用地范围并高亮边界
+      if (collection?.conclusion && props.parcel?.geometry) flyToParcel();
+      return;
+    }
 
     const growthTargets = [];
     const revealEntities = [];
     let flyTarget = null;
-
-    /** 取多边形外环（含 MultiPolygon） */
-    const exteriorRings = (geometry) => {
-      const polygons =
-        geometry?.type === 'Polygon'
-          ? [geometry.coordinates]
-          : geometry?.type === 'MultiPolygon'
-            ? geometry.coordinates
-            : [];
-      return polygons.map((polygon) => polygon?.[0]).filter((ring) => ring?.length);
-    };
 
     /** 顶边/标签等辅助要素先隐藏，等柱体生长完成后再显示 */
     const addRevealEntity = (options) => {
@@ -747,7 +1116,7 @@
       analysisDataSource = overlaySource;
       viewer.dataSources.add(overlaySource);
 
-      const { entries, topIds } = buildCoverageEntries(overlayFeatures);
+      const { entries, topIds } = buildPreflightEntries(overlayFeatures);
       const entryById = new Map(entries.map((entry) => [entry.id, entry]));
       const featureById = new Map(
         overlayFeatures.map((feature, index) => [String(feature.id ?? index), feature])
@@ -815,7 +1184,9 @@
     }
 
     animateAnalysisGrowth(growthTargets, revealEntities);
+    applyFocusMode();
     if (flyTarget) viewer.flyTo(flyTarget, { duration: 1.2 });
+    else if (props.parcel?.geometry) flyToParcel();
   }
 
   async function mountGlobe() {
@@ -859,16 +1230,16 @@
     transportLayer.show = showRoads.value;
 
     addCities();
-    addFlowArcs();
     bindClick();
 
     if (props.features.length) {
+      // 省级面只作为浅色行政区参考，业务专题由 thematicSources 表达
       provinceDataSource = await cesium.GeoJsonDataSource.load(
         toFeatureCollection(props.features),
         {
-          stroke: cesium.Color.fromCssColorString('#22d3ee'),
-          fill: cesium.Color.fromCssColorString('#0fdc78').withAlpha(0.14),
-          strokeWidth: 2,
+          stroke: cesium.Color.fromCssColorString('#64748b'),
+          fill: cesium.Color.fromCssColorString('#94a3b8').withAlpha(0.08),
+          strokeWidth: 1.4,
         }
       );
       if (!viewer) return;
@@ -878,43 +1249,33 @@
       addProvinceLabels();
     }
 
-    if (
-      props.analysisOverlay?.features?.length ||
-      props.analysisOverlay?.bufferFeatures?.length
-    ) {
+    await loadThematicLayers();
+    applyParcelOutline();
+    applySuggestionOutline();
+
+    if (hasAnalysisResult.value) {
       await applyAnalysisOverlay();
-    } else if (props.selectedId != null) {
+    } else {
+      applyFocusMode();
       applySelectionFromParent();
-      flyToSelected();
+      if (props.parcel?.geometry) flyToParcel();
+      else if (props.selectedId != null) flyToSelected();
     }
   }
 
-  watch(showCities, (visible) => {
-    cityEntities.forEach((entity) => {
-      entity.show = visible;
-    });
-  });
+  watch(showCities, () => applyFocusMode());
 
-  watch(showProvinceLabels, (visible) => {
-    provinceLabelEntities.forEach((entity) => {
-      entity.show = visible;
-    });
-  });
+  watch(showProvinceLabels, () => applyFocusMode());
 
-  watch(showRoads, (visible) => {
-    if (transportLayer) transportLayer.show = visible;
-  });
+  watch(showRoads, () => applyFocusMode());
 
   watch(showColumns, () => {
     applyProvinceStyle();
     applyColumnExtrusion();
+    applyFocusMode();
   });
 
-  watch(showFlows, (visible) => {
-    flowEntities.forEach((entity) => {
-      entity.show = visible;
-    });
-  });
+  watch(focusPreflight, () => applyFocusMode());
 
   watch(
     () => props.basemapId,
@@ -922,13 +1283,53 @@
   );
 
   watch(
-    () => [props.choropleth, props.opacity, props.selectedId],
-    () => applyProvinceStyle()
+    () => [props.opacity, props.selectedId],
+    () => {
+      applyProvinceStyle();
+      applyThematicStyles();
+    }
   );
 
   watch(
-    () => props.analysisOverlay,
-    () => applyAnalysisOverlay()
+    () => props.resourceData,
+    async () => {
+      for (const entry of thematicSources.values()) {
+        if (viewer) viewer.dataSources.remove(entry.source, true);
+      }
+      thematicSources.clear();
+      await loadThematicLayers();
+      applyParcelOutline();
+    }
+  );
+
+  watch(
+    () => props.layerVisibility,
+    () => applyThematicVisibility(),
+    { deep: true }
+  );
+
+  // 只关注占压/外扩图斑引用变化：切换权重模板导致分数变化时不重放 3D 生长动画
+  watch(
+    () => props.analysisOverlay?.features,
+    async () => {
+      await applyAnalysisOverlay();
+      applyFocusMode();
+    }
+  );
+
+  watch(
+    () => props.suggestion,
+    () => applySuggestionOutline()
+  );
+
+  watch(
+    () => props.parcel,
+    () => {
+      applyParcelOutline();
+      if (!props.analysisOverlay?.features?.length && !props.suggestion?.parcelGeometry) {
+        flyToParcel();
+      }
+    }
   );
 
   /** 切到后台标签页时暂停 Cesium 渲染循环，回到前台恢复 */
@@ -966,9 +1367,11 @@
     cancelAnalysisAnimation();
     cityEntities = [];
     provinceLabelEntities = [];
-    flowEntities = [];
     columnEdgeEntities = [];
+    parcelEntities = [];
+    suggestionEntities = [];
     analysisEdgeEntities = [];
+    thematicSources.clear();
     analysisInfoById = new Map();
     baseLayer = null;
     transportLayer = null;
@@ -1046,57 +1449,279 @@
     top: 16px;
     left: 16px;
     z-index: 2;
-    width: 200px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    background: rgba(15, 23, 42, 0.72);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    width: 248px;
+    max-height: calc(100vh - 108px);
+    overflow: hidden;
+    border: 1px solid rgba(110, 165, 235, 0.24);
+    border-radius: 14px;
+    background: rgba(10, 18, 32, 0.86);
+    box-shadow: 0 16px 40px rgba(2, 8, 20, 0.45);
     color: #e2e8f0;
-    backdrop-filter: blur(6px);
+    backdrop-filter: blur(10px);
+  }
+
+  .globe-view__panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  }
+
+  .globe-view__kicker {
+    margin: 0 0 2px;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #5eead4;
   }
 
   .globe-view__title {
-    margin: 0 0 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: #7dd3fc;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: #f8fafc;
   }
 
-  .globe-view__switch {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 4px 0;
-    font-size: 12px;
+  .globe-view__collapse {
+    flex: 0 0 auto;
+    padding: 3px 8px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 7px;
+    background: rgba(30, 41, 59, 0.6);
+    font-size: 10.5px;
     color: #cbd5e1;
     cursor: pointer;
   }
 
-  .globe-view__switch input {
-    accent-color: #0fdc78;
-  }
-
-  .globe-view__selected {
-    margin: 8px 0 0;
-    padding-top: 6px;
-    border-top: 1px solid rgba(148, 163, 184, 0.25);
-    font-size: 12px;
+  .globe-view__collapse:hover {
+    background: rgba(51, 65, 85, 0.8);
     color: #f8fafc;
   }
 
+  .globe-view__panel-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .globe-view__actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .globe-view__demo-btn,
+  .globe-view__guide-btn,
+  .globe-view__primary-btn {
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .globe-view__demo-btn {
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(30, 41, 59, 0.72);
+    color: #e2e8f0;
+  }
+
+  .globe-view__demo-btn:hover {
+    background: rgba(51, 65, 85, 0.9);
+  }
+
+  .globe-view__guide-btn {
+    border: 1px solid rgba(125, 211, 252, 0.4);
+    background: rgba(14, 116, 144, 0.35);
+    color: #bae6fd;
+  }
+
+  .globe-view__guide-btn:hover {
+    background: rgba(14, 116, 144, 0.55);
+  }
+
+  .globe-view__primary-btn {
+    border: 1px solid #0d9488;
+    background: #0f766e;
+    color: #ffffff;
+  }
+
+  .globe-view__primary-btn:hover {
+    background: #115e59;
+  }
+
+  .globe-view__parcel {
+    margin: 0;
+    padding: 6px 9px;
+    border: 1px solid rgba(34, 211, 238, 0.24);
+    border-radius: 8px;
+    background: rgba(8, 51, 68, 0.45);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #a5f3fc;
+  }
+
+  .globe-view__field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .globe-view__label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: #94a3b8;
+  }
+
+  .globe-view__select {
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.9);
+    font-size: 11.5px;
+    color: #e2e8f0;
+    outline: none;
+  }
+
+  .globe-view__layers {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 8px;
+  }
+
+  .globe-view__check {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .globe-view__check input {
+    margin: 0;
+    accent-color: #14b8a6;
+  }
+
+  .globe-view__range {
+    width: 100%;
+    accent-color: #14b8a6;
+    cursor: pointer;
+  }
+
+  .globe-view__note {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.6);
+    font-size: 10.5px;
+    line-height: 16px;
+    color: #94a3b8;
+  }
+
+  .globe-view__more {
+    padding: 6px 9px;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  .globe-view__more summary {
+    font-size: 11px;
+    font-weight: 600;
+    color: #cbd5e1;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .globe-view__more summary::before {
+    content: '▸ ';
+    color: #64748b;
+  }
+
+  .globe-view__more[open] summary::before {
+    content: '▾ ';
+  }
+
+  .globe-view__more summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .globe-view__more .globe-view__check {
+    margin-top: 6px;
+  }
+
+  .globe-view__result,
+  .globe-view__suggestion {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 9px;
+  }
+
+  .globe-view__result {
+    border: 1px solid rgba(251, 146, 60, 0.32);
+    background: rgba(124, 45, 18, 0.28);
+  }
+
+  .globe-view__suggestion {
+    border: 1px solid rgba(16, 185, 129, 0.34);
+    background: rgba(6, 78, 59, 0.3);
+  }
+
+  .globe-view__suggestion-title {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #6ee7b7;
+  }
+
   .globe-view__coverage {
-    margin: 8px 0 0;
-    padding-top: 6px;
-    border-top: 1px solid rgba(148, 163, 184, 0.25);
-    font-size: 12px;
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 600;
     line-height: 17px;
     color: #fed7aa;
   }
 
-  .globe-view__tip {
-    margin: 8px 0 0;
+  .globe-view__suggestion .globe-view__coverage {
+    color: #a7f3d0;
+  }
+
+  .globe-view__compare {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.62);
     font-size: 11px;
+    line-height: 16px;
+    color: #cbd5e1;
+  }
+
+  .globe-view__tip {
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 16px;
     color: #94a3b8;
+  }
+
+  .globe-view__selected {
+    margin: 0;
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+    font-size: 11.5px;
+    color: #f8fafc;
   }
 
   .globe-view__hint {
@@ -1128,5 +1753,27 @@
     background: rgba(127, 29, 29, 0.85);
     font-size: 12px;
     color: #fee2e2;
+  }
+
+  @media (max-width: 640px) {
+    .globe-view__panel {
+      top: 8px;
+      left: 8px;
+      width: min(228px, calc(100vw - 16px));
+      max-height: calc(100vh - 118px);
+    }
+
+    .globe-view__panel-head {
+      padding: 9px 10px 8px;
+    }
+
+    .globe-view__panel-body {
+      gap: 8px;
+      padding: 9px 10px 11px;
+    }
+
+    .globe-view__hint {
+      bottom: 68px;
+    }
   }
 </style>

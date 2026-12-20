@@ -1,0 +1,29 @@
+{
+  "type": "FeatureCollection",
+  "name": "demo-parcel",
+  "metadata": {
+    "note": "演示数据：示例拟用地范围示意，位于华北平原，占压耕地与永久基本农田，且位于城镇开发边界外"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "demo-parcel-a",
+      "properties": {
+        "name": "示范项目 A 拟用地范围",
+        "projectName": "示范项目 A"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [115.08, 36.72],
+            [115.36, 36.7],
+            [115.4, 36.92],
+            [115.12, 36.95],
+            [115.08, 36.72]
+          ]
+        ]
+      }
+    }
+  ]
+}

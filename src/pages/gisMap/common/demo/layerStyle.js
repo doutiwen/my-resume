@@ -6,6 +6,12 @@
 import Style from 'ol/style/Style.js';
 import Fill from 'ol/style/Fill.js';
 import Stroke from 'ol/style/Stroke.js';
+import {
+  CONTROL_LAYERS,
+  DEFAULT_LAND_USE_STYLE,
+  LAND_USE_CATEGORIES,
+  PARCEL_STYLE,
+} from '../domain/landUse.js';
 
 /** 五级顺序色带 */
 export const DEFAULT_COLORS = ['#E5FFF2', '#B4FDD9', '#85FABF', '#32F08C', '#0FDC78'];
@@ -88,4 +94,85 @@ export function createOutlineStyle() {
   });
 
   return (feature) => (feature.get('selected') === true ? highlight : normal);
+}
+
+/** 行政区参考边界：只做位置参考，不参与专题配色 */
+export function createAdminBoundaryStyle() {
+  return new Style({
+    fill: new Fill({ color: 'rgba(148, 163, 184, 0.10)' }),
+    stroke: new Stroke({ color: 'rgba(71, 85, 105, 0.55)', width: 1 }),
+  });
+}
+
+/**
+ * 现状地类样式：按要素 category 取一级类配色
+ * 样式实例按类别缓存复用，避免每帧重复构造
+ */
+export function createLandUseStyle() {
+  const cache = new Map();
+
+  function styleFor(category) {
+    if (!cache.has(category)) {
+      const meta = LAND_USE_CATEGORIES[category] ?? DEFAULT_LAND_USE_STYLE;
+      cache.set(
+        category,
+        new Style({
+          fill: new Fill({ color: meta.color }),
+          stroke: new Stroke({ color: meta.strokeColor, width: 1 }),
+        })
+      );
+    }
+    return cache.get(category);
+  }
+
+  return (feature) => styleFor(feature.get('category'));
+}
+
+/**
+ * 重点管控要素样式：按 category 从 CONTROL_LAYERS 取色
+ * 同时适用于单独图层（基本农田/红线/开发边界）与卷帘右侧的规划合成层
+ */
+export function createControlStyle() {
+  const cache = new Map();
+
+  function styleFor(category) {
+    if (!cache.has(category)) {
+      const meta = CONTROL_LAYERS[category];
+      const style = meta
+        ? new Style({
+            fill: new Fill({ color: meta.fillColor }),
+            stroke: new Stroke({
+              color: meta.strokeColor,
+              width: 1.8,
+              lineDash: meta.dashed ? [6, 4] : undefined,
+            }),
+          })
+        : new Style({
+            fill: new Fill({ color: 'rgba(148, 163, 184, 0.18)' }),
+            stroke: new Stroke({ color: '#64748B', width: 1.4 }),
+          });
+      cache.set(category, style);
+    }
+    return cache.get(category);
+  }
+
+  return (feature) => styleFor(feature.get('category'));
+}
+
+/** 拟用地范围：未选中为细虚线，选中后加粗加深 */
+export function createParcelStyle() {
+  const normal = new Style({
+    fill: new Fill({ color: PARCEL_STYLE.fillColor }),
+    stroke: new Stroke({
+      color: PARCEL_STYLE.strokeColor,
+      width: PARCEL_STYLE.strokeWidth,
+      lineDash: PARCEL_STYLE.dashed ? [8, 5] : undefined,
+    }),
+  });
+  const selected = new Style({
+    fill: new Fill({ color: 'rgba(15, 23, 42, 0.16)' }),
+    stroke: new Stroke({ color: PARCEL_STYLE.strokeColor, width: 3.4 }),
+  });
+
+  return (feature) => (feature.get('selected') === true ? selected : normal);
 }

@@ -6,6 +6,8 @@
 
 /** 视图投影。geo 层统一用经纬度，内核负责与视图投影互转 */
 export const ProjectionCode = {
+  /** CGCS2000 地理坐标，数值与 WGS 84 经纬度等价 */
+  EPSG_4490: 'EPSG:4490',
   EPSG_4326: 'EPSG:4326',
   EPSG_3857: 'EPSG:3857',
 };

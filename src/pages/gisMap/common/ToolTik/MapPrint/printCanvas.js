@@ -2,7 +2,13 @@
  * 出图版面合成
  * 全部用 Canvas 2D 绘制：不依赖 html2canvas / dom-to-image，也不需要隐藏 DOM 截图
  */
-import { computePrintBox, coverCrop } from './printLayout.js';
+import {
+  CARTOUCHE_HEIGHT,
+  computePrintBox,
+  coverCrop,
+  getCartoucheLayout,
+  getNorthArrowLayout,
+} from './printLayout.js';
 
 const FONT_FAMILY = '"PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif';
 
@@ -50,6 +56,42 @@ function drawLegend(context, box, entries) {
   });
 }
 
+/** 指北针：图幅右上角，白底圆衬 + N 字 + 箭头 */
+function drawNorthArrow(context, box) {
+  const { x, y, size } = getNorthArrowLayout(box);
+  const cx = x + size / 2;
+  const cy = y + size / 2;
+
+  context.save();
+  context.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  context.beginPath();
+  context.arc(cx, cy, size / 2, 0, Math.PI * 2);
+  context.fill();
+  context.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+  context.lineWidth = 1;
+  context.stroke();
+
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  setFont(context, 11, 700);
+  context.fillStyle = '#0f172a';
+  context.fillText('N', cx, cy - size * 0.3);
+
+  const tipY = cy - size * 0.14;
+  const baseY = cy + size * 0.32;
+  const halfWidth = size * 0.11;
+  context.beginPath();
+  context.moveTo(cx, tipY);
+  context.lineTo(cx + halfWidth, baseY);
+  context.lineTo(cx, baseY - size * 0.08);
+  context.lineTo(cx - halfWidth, baseY);
+  context.closePath();
+  context.fillStyle = '#0f172a';
+  context.fill();
+  context.restore();
+  context.textAlign = 'left';
+}
+
 /** 比例尺：右下角，带 0 / 中 / 尾三处刻度 */
 function drawScaleBar(context, box, scaleBar, scaleText) {
   const padding = 12;
@@ -88,9 +130,45 @@ function drawScaleBar(context, box, scaleBar, scaleText) {
   context.textAlign = 'left';
 }
 
-/** 页脚：左侧署名与制图日期，右侧比例尺 */
-function drawFooter(context, box, { footerText, dateText, scaleText }) {
+/** 图签：页脚右侧，记录项目/范围、坐标系、编制日期与演示声明 */
+function drawCartouche(context, box, cartouche) {
+  const { x, y, width, height } = getCartoucheLayout(box);
+  context.save();
+  context.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  context.fillRect(x, y, width, height);
+  context.strokeStyle = '#94a3b8';
+  context.lineWidth = 1;
+  context.strokeRect(x + 0.5, y + 0.5, width - 1, height - 1);
+
+  const rows = [
+    ['项目', cartouche.project || '—'],
+    ['坐标系', cartouche.crs || '—'],
+    ['编制日期', cartouche.date || '—'],
+    ['说明', cartouche.note || '—'],
+  ];
+  const padding = 6;
+  const rowHeight = (height - padding * 2) / rows.length;
+  context.textBaseline = 'middle';
+  context.textAlign = 'left';
+
+  rows.forEach(([label, value], index) => {
+    const centerY = y + padding + index * rowHeight + rowHeight / 2;
+    setFont(context, 10, 600);
+    context.fillStyle = '#64748b';
+    context.fillText(`${label}：`, x + 8, centerY);
+
+    setFont(context, 10, 400);
+    context.fillStyle = '#0f172a';
+    context.fillText(value, x + 56, centerY, width - 64);
+  });
+  context.restore();
+  context.textAlign = 'left';
+}
+
+/** 页脚：左侧署名与制图日期，右侧比例尺；图签开启时避让右侧空间 */
+function drawFooter(context, box, { footerText, dateText, scaleText, reservedRight = 0 }) {
   const centerY = box.boxY + box.boxH + box.footerHeight / 2;
+  const rightEdge = box.boxX + box.boxW - reservedRight;
   setFont(context, 10, 400);
   context.textBaseline = 'middle';
   context.fillStyle = '#64748b';
@@ -98,11 +176,11 @@ function drawFooter(context, box, { footerText, dateText, scaleText }) {
   const leftText = [footerText, dateText].filter(Boolean).join('  ');
   if (leftText) {
     context.textAlign = 'left';
-    context.fillText(leftText, box.boxX, centerY);
+    context.fillText(leftText, box.boxX, centerY, Math.max(0, box.boxW - reservedRight - 16));
   }
   if (scaleText) {
     context.textAlign = 'right';
-    context.fillText(`比例尺 ${scaleText}`, box.boxX + box.boxW, centerY);
+    context.fillText(`比例尺 ${scaleText}`, rightEdge, centerY);
     context.textAlign = 'left';
   }
 }
@@ -120,6 +198,9 @@ function drawFooter(context, box, { footerText, dateText, scaleText }) {
  * @param {string} [options.scaleText]
  * @param {string} [options.footerText]
  * @param {string} [options.dateText]
+ * @param {boolean} [options.showNorthArrow]
+ * @param {boolean} [options.showCartouche]
+ * @param {{project?: string, crs?: string, date?: string, note?: string}} [options.cartouche]
  * @returns {HTMLCanvasElement}
  */
 export function composePrintCanvas(options) {
@@ -134,6 +215,9 @@ export function composePrintCanvas(options) {
     scaleText = '',
     footerText = '',
     dateText = '',
+    showNorthArrow = false,
+    showCartouche = false,
+    cartouche = null,
   } = options;
 
   const canvas = document.createElement('canvas');
@@ -144,7 +228,12 @@ export function composePrintCanvas(options) {
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, canvas.width, canvas.height);
 
-  const box = computePrintBox({ paperWidthPx, paperHeightPx, marginPx });
+  const box = computePrintBox({
+    paperWidthPx,
+    paperHeightPx,
+    marginPx,
+    cartoucheHeight: showCartouche ? CARTOUCHE_HEIGHT : 0,
+  });
 
   // 标题
   const titleSize = Math.max(14, Math.round(box.headerHeight * 0.44));
@@ -179,9 +268,22 @@ export function composePrintCanvas(options) {
   context.lineWidth = 1;
   context.strokeRect(box.boxX + 0.5, box.boxY + 0.5, box.boxW - 1, box.boxH - 1);
 
+  if (showNorthArrow) drawNorthArrow(context, box);
   if (legendEntries.length) drawLegend(context, box, legendEntries);
   if (scaleBar) drawScaleBar(context, box, scaleBar, scaleText);
-  drawFooter(context, box, { footerText, dateText, scaleText });
+
+  let reservedRight = 0;
+  if (showCartouche && cartouche) {
+    const layout = getCartoucheLayout(box);
+    reservedRight = layout.width + 10;
+    drawCartouche(context, box, cartouche);
+  }
+  drawFooter(context, box, {
+    footerText,
+    dateText,
+    scaleText,
+    reservedRight: showCartouche && cartouche ? reservedRight : 0,
+  });
 
   return canvas;
 }

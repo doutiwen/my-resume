@@ -1,0 +1,29 @@
+{
+  "type": "FeatureCollection",
+  "name": "demo-parcel-b",
+  "metadata": {
+    "note": "演示数据：方案 B 示例拟用地范围，位于城镇开发边界内，未占压耕地、永久基本农田与生态保护红线"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "demo-parcel-b",
+      "properties": {
+        "name": "示范项目 B 拟用地范围",
+        "projectName": "示范项目 B"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [115.85, 40.25],
+            [116.15, 40.23],
+            [116.18, 40.45],
+            [115.88, 40.47],
+            [115.85, 40.25]
+          ]
+        ]
+      }
+    }
+  ]
+}

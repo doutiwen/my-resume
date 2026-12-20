@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
+  CARTOUCHE_HEIGHT,
   computePrintBox,
   computeScaleDenominator,
   coverCrop,
   formatDistance,
   formatScaleRatio,
+  getCartoucheLayout,
+  getNorthArrowLayout,
   getPaperSizeMm,
   getPaperSizePx,
   pickScaleBar,
@@ -81,5 +84,41 @@ describe('W 组：出图版式计算', () => {
     expect(formatDistance(500)).toBe('500 米');
     expect(formatDistance(2000)).toBe('2 公里');
     expect(formatDistance(0)).toBe('—');
+  });
+
+  it('W10 开启图签后页脚增高、图幅缩小，仍不超出纸张', () => {
+    const base = computePrintBox({ paperWidthPx: 1123, paperHeightPx: 794, marginPx: 15 });
+    const withCartouche = computePrintBox({
+      paperWidthPx: 1123,
+      paperHeightPx: 794,
+      marginPx: 15,
+      cartoucheHeight: CARTOUCHE_HEIGHT,
+    });
+    expect(withCartouche.footerHeight).toBe(base.footerHeight + CARTOUCHE_HEIGHT);
+    expect(withCartouche.boxH).toBe(base.boxH - CARTOUCHE_HEIGHT);
+    expect(withCartouche.boxY + withCartouche.boxH + withCartouche.footerHeight).toBeLessThanOrEqual(
+      794
+    );
+  });
+
+  it('W11 指北针位于图幅右上角，图签位于页脚右侧且不重叠', () => {
+    const box = computePrintBox({
+      paperWidthPx: 1123,
+      paperHeightPx: 794,
+      marginPx: 15,
+      cartoucheHeight: CARTOUCHE_HEIGHT,
+    });
+    const arrow = getNorthArrowLayout(box);
+    expect(arrow.x + arrow.size).toBeLessThanOrEqual(box.boxX + box.boxW);
+    expect(arrow.y).toBeGreaterThan(box.boxY);
+    expect(arrow.y + arrow.size).toBeLessThan(box.boxY + box.boxH);
+
+    const cartouche = getCartoucheLayout(box);
+    expect(cartouche.x).toBeGreaterThan(box.boxX);
+    expect(cartouche.x + cartouche.width).toBeLessThanOrEqual(box.boxX + box.boxW);
+    expect(cartouche.y).toBeGreaterThanOrEqual(box.boxY + box.boxH);
+    expect(cartouche.y + cartouche.height).toBeLessThanOrEqual(
+      box.boxY + box.boxH + box.footerHeight
+    );
   });
 });

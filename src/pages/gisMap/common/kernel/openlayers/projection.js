@@ -5,15 +5,19 @@
 import { fromLonLat, toLonLat, transformExtent } from 'ol/proj.js';
 import { ProjectionCode } from '../types.js';
 
-/** 是否为经纬度投影 */
+/**
+ * 是否为经纬度投影
+ * CGCS2000（EPSG:4490）与 WGS 84（EPSG:4326）在经纬度数值上等价，
+ * 都直接以度作为视图单位，不需要米制投影换算
+ */
 export function isGeographic(projection = ProjectionCode.EPSG_4326) {
-  return projection === ProjectionCode.EPSG_4326;
+  return projection === ProjectionCode.EPSG_4326 || projection === ProjectionCode.EPSG_4490;
 }
 
 /** 经纬度 → 视图坐标 */
 export function lonLatToView(lonLat, projection = ProjectionCode.EPSG_4326) {
   if (!lonLat) return null;
-  // 4326 视图下经纬度即视图坐标，无需转换
+  // 经纬度视图下经纬度即视图坐标，无需转换
   return isGeographic(projection) ? [lonLat[0], lonLat[1]] : fromLonLat(lonLat, projection);
 }
 

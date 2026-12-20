@@ -31,11 +31,11 @@ export const PROJECTS = {
     metrics: ['单一数据源', '24h 回放', '明暗双主题'],
   },
   jupiter: {
-    title: 'GIS 地图内核',
-    kind: 'GIS',
-    desc: '渲染引擎无关的地图内核与零依赖空间分析',
-    tags: ['OpenLayers', 'Turf', 'Worker'],
-    metrics: ['34 个省级面', '27 个内核方法', 'Worker 分析'],
+    title: '用地选址合规预检',
+    kind: 'WebGIS',
+    desc: '叠加现状地类与“三区三线”，浏览器本地完成占压统计、双方案比选与核查出图',
+    tags: ['OpenLayers', 'Cesium', 'Worker'],
+    metrics: ['5 类专题数据', '智能避让', '580 项单测'],
   },
   uranus: {
     title: '坦克大战',

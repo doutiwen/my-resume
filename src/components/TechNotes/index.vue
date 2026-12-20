@@ -2,7 +2,7 @@
   <button
     v-if="visible"
     ref="tabRef"
-    class="tech-tab"
+    :class="['tech-tab', { 'tech-tab--gismap': normalizedPath === '/gismap' }]"
     type="button"
     :aria-label="`打开 ${label} 技术档案`"
     :title="`${label} · 技术档案`"
@@ -16,7 +16,15 @@
 </template>
 
 <script setup>
-  import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
+  import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    watch,
+  } from 'vue';
   import { useRoute } from 'vue-router';
 
   // 抽屉内容按需加载：不打开就不把技术档案数据带进首屏
@@ -29,7 +37,7 @@
     '/txtresume': '文字简历',
     '/3d': '3D 程序化城市',
     '/bigscreen': '数据中心大屏',
-    '/gismap': 'GIS 地图内核',
+    '/gismap': '用地选址合规预检',
     '/tankgame': '坦克大战',
     '/scaffold': '脚手架配置台',
   };
@@ -70,6 +78,11 @@
     tabRef.value?.focus();
   }
 
+  // 支持页面内按钮通过自定义事件打开档案（窄屏隐藏右侧标签时的备用入口）
+  function onExternalOpen() {
+    if (visible.value) openPanel();
+  }
+
   // 切路由时关闭抽屉，避免档案停留在新页面上
   watch(
     () => route.fullPath,
@@ -79,6 +92,7 @@
   );
 
   onMounted(() => {
+    window.addEventListener('tech-notes:open', onExternalOpen);
     try {
       showDot.value = localStorage.getItem('tech-notes-seen') !== '1';
     } catch {
@@ -86,6 +100,10 @@
     }
     const params = new URLSearchParams(window.location.search);
     if (visible.value && params.get('tech') === '1') openPanel();
+  });
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('tech-notes:open', onExternalOpen);
   });
 </script>
 
@@ -162,6 +180,11 @@
       font-size: 11px;
       letter-spacing: 1px;
       writing-mode: horizontal-tb;
+    }
+
+    /* GIS 地图页控件密集：窄屏隐藏浮动标签，由页面控制卡「说明」按钮打开档案 */
+    .tech-tab--gismap {
+      display: none;
     }
   }
 

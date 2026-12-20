@@ -1,0 +1,115 @@
+{
+  "type": "FeatureCollection",
+  "name": "demo-urban-boundary",
+  "metadata": {
+    "note": "演示数据：全国尺度粗粒度城镇开发边界示意，非真实划定成果"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "urban-beijing-tianjin-hebei",
+      "properties": { "name": "京津冀城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [115.2, 38.6],
+            [118.4, 38.6],
+            [119.0, 40.2],
+            [116.5, 41.0],
+            [114.8, 39.8],
+            [115.2, 38.6]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "urban-yangtze-delta",
+      "properties": { "name": "长三角城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [119.4, 30.0],
+            [122.0, 30.2],
+            [122.2, 32.0],
+            [120.0, 32.4],
+            [119.0, 31.2],
+            [119.4, 30.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "urban-pearl-river-delta",
+      "properties": { "name": "珠三角城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [112.8, 22.2],
+            [115.0, 22.2],
+            [115.4, 23.8],
+            [113.2, 24.0],
+            [112.2, 23.0],
+            [112.8, 22.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "urban-chengdu-chongqing",
+      "properties": { "name": "成渝城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [103.6, 29.2],
+            [107.2, 28.9],
+            [107.4, 31.0],
+            [104.5, 31.2],
+            [103.4, 30.0],
+            [103.6, 29.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "urban-middle-yangtze",
+      "properties": { "name": "长江中游城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [112.8, 29.6],
+            [115.6, 29.6],
+            [116.0, 31.3],
+            [113.2, 31.3],
+            [112.8, 29.6]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "urban-guanzhong",
+      "properties": { "name": "关中平原城镇开发边界", "category": "城镇开发边界" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [108.5, 34.2],
+            [110.8, 34.2],
+            [111.2, 35.2],
+            [108.8, 35.2],
+            [108.5, 34.2]
+          ]
+        ]
+      }
+    }
+  ]
+}

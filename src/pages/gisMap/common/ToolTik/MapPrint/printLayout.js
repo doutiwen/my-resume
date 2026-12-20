@@ -17,6 +17,9 @@ export function mmToPx(mm, dpi = PRINT_DPI) {
   return Math.round((mm * dpi) / 25.4);
 }
 
+/** 图签开启时在页脚基础上额外占用的高度（像素） */
+export const CARTOUCHE_HEIGHT = 46;
+
 /**
  * 纸张毫米尺寸
  * @param {'A4'|'A3'} paper
@@ -37,12 +40,15 @@ export function getPaperSizePx(paper, layout, dpi = PRINT_DPI) {
 
 /**
  * 版面分区：标题区、图幅区、页脚区
- * @param {{ paperWidthPx: number, paperHeightPx: number, marginPx: number }} options
+ * cartoucheHeight 为图签额外占用的高度，默认 0 时保持原版式
+ * @param {{ paperWidthPx: number, paperHeightPx: number, marginPx: number, cartoucheHeight?: number }} options
  */
-export function computePrintBox({ paperWidthPx, paperHeightPx, marginPx }) {
+export function computePrintBox({ paperWidthPx, paperHeightPx, marginPx, cartoucheHeight = 0 }) {
   const margin = Math.max(0, marginPx ?? 0);
   const headerHeight = Math.max(28, Math.round(margin * 1.2));
-  const footerHeight = Math.max(24, Math.round(margin * 0.9));
+  const baseFooterHeight = Math.max(24, Math.round(margin * 0.9));
+  const extra = Math.max(0, Number(cartoucheHeight) || 0);
+  const footerHeight = baseFooterHeight + extra;
 
   return {
     headerHeight,
@@ -51,6 +57,29 @@ export function computePrintBox({ paperWidthPx, paperHeightPx, marginPx }) {
     boxY: margin + headerHeight,
     boxW: paperWidthPx - margin * 2,
     boxH: paperHeightPx - margin * 2 - headerHeight - footerHeight,
+  };
+}
+
+/** 指北针在画布上的摆放位置：图幅右上角 */
+export function getNorthArrowLayout(box) {
+  const size = 46;
+  const padding = 12;
+  return {
+    x: box.boxX + box.boxW - size - padding,
+    y: box.boxY + padding,
+    size,
+  };
+}
+
+/** 图签在页脚右侧的摆放位置 */
+export function getCartoucheLayout(box) {
+  const width = Math.min(360, Math.max(220, Math.round(box.boxW * 0.42)));
+  const height = Math.max(40, box.footerHeight - 6);
+  return {
+    x: box.boxX + box.boxW - width,
+    y: box.boxY + box.boxH + 3,
+    width,
+    height,
   };
 }
 

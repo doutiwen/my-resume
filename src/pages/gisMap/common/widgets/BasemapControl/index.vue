@@ -102,6 +102,19 @@
   /** 已挂到内核上的图层 id；非响应式，避免无意义的重渲染 */
   let loadedLayerIds = [];
 
+  /** 外部（如地球视图的底图切换）同步底图时，重新挂载二维底图 */
+  watch(
+    () => props.activeId,
+    (id) => {
+      if (id == null || id === currentId.value) return;
+      const item = (props.data ?? []).find((entry) => entry.id === id);
+      if (!item) return;
+      currentId.value = item.id;
+      currentChildId.value = null;
+      applyBaseMap();
+    }
+  );
+
   const items = computed(() => props.data ?? []);
 
   const currentItem = computed(

@@ -39,6 +39,13 @@
                   <p class="tech-pitch">{{ note.pitch }}</p>
                 </section>
 
+                <section v-if="note.walkthrough?.length" class="tech-section">
+                  <h3>演示路线</h3>
+                  <ol class="tech-walkthrough">
+                    <li v-for="(step, index) in note.walkthrough" :key="index">{{ step }}</li>
+                  </ol>
+                </section>
+
                 <section class="tech-section">
                   <h3>技术亮点</h3>
                   <ol class="tech-highlights">
@@ -57,6 +64,11 @@
                   <div class="tech-chips">
                     <span v-for="metric in note.metrics" :key="metric">{{ metric }}</span>
                   </div>
+                </section>
+
+                <section v-if="note.boundary" class="tech-section">
+                  <h3>边界与取舍</h3>
+                  <p class="tech-boundary">{{ note.boundary }}</p>
                 </section>
 
                 <p class="tech-foot">指标来自各项目 README 与本地实测。</p>
@@ -258,6 +270,32 @@
     font-size: 15px;
     line-height: 1.85;
     color: rgba(200, 218, 242, 0.85);
+  }
+
+  .tech-walkthrough {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding-left: 20px;
+    font-size: 14px;
+    line-height: 1.75;
+    color: rgba(200, 218, 242, 0.82);
+  }
+
+  .tech-walkthrough li::marker {
+    color: rgba(127, 192, 255, 0.65);
+  }
+
+  .tech-boundary {
+    margin: 0;
+    padding: 12px 14px;
+    border-left: 2px solid rgba(255, 154, 106, 0.55);
+    border-radius: 0 8px 8px 0;
+    background: rgba(255, 154, 106, 0.06);
+    font-size: 13px;
+    line-height: 1.8;
+    color: rgba(220, 232, 252, 0.78);
   }
 
   .tech-section {

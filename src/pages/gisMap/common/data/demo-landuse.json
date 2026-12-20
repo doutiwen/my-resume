@@ -1,0 +1,256 @@
+{
+  "type": "FeatureCollection",
+  "name": "demo-landuse",
+  "metadata": {
+    "note": "演示数据：全国尺度粗粒度现状地类示意，非真实国土调查成果"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "landuse-north-china-farmland",
+      "properties": { "name": "华北平原耕地", "category": "耕地", "code": "01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [113.2, 33.2],
+            [119.6, 33.0],
+            [121.0, 39.2],
+            [117.8, 40.4],
+            [114.4, 39.2],
+            [112.8, 36.0],
+            [113.2, 33.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-northeast-farmland",
+      "properties": { "name": "东北平原耕地", "category": "耕地", "code": "01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [121.5, 42.0],
+            [125.0, 41.5],
+            [128.5, 44.5],
+            [128.0, 47.0],
+            [124.5, 46.8],
+            [121.0, 44.5],
+            [121.5, 42.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-yangtze-farmland",
+      "properties": { "name": "长江中下游平原耕地", "category": "耕地", "code": "01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [111.5, 28.6],
+            [117.5, 28.2],
+            [121.5, 30.4],
+            [120.5, 32.0],
+            [116.0, 32.2],
+            [112.2, 31.2],
+            [111.5, 28.6]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-sichuan-farmland",
+      "properties": { "name": "四川盆地耕地", "category": "耕地", "code": "01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [103.5, 29.0],
+            [107.3, 28.8],
+            [108.5, 31.2],
+            [106.0, 32.2],
+            [103.8, 31.0],
+            [103.5, 29.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-fenwei-farmland",
+      "properties": { "name": "汾渭平原耕地", "category": "耕地", "code": "01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [107.0, 34.4],
+            [110.8, 34.2],
+            [112.2, 37.0],
+            [109.2, 37.4],
+            [106.8, 36.2],
+            [107.0, 34.4]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-greater-khingan-forest",
+      "properties": { "name": "大兴安岭林地", "category": "林地", "code": "03" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [120.5, 48.6],
+            [124.3, 48.2],
+            [125.0, 51.0],
+            [122.5, 52.8],
+            [119.8, 51.0],
+            [120.5, 48.6]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-changbai-forest",
+      "properties": { "name": "长白山林地", "category": "林地", "code": "03" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [127.5, 45.0],
+            [131.0, 45.8],
+            [131.5, 48.0],
+            [128.2, 48.8],
+            [126.8, 47.5],
+            [127.5, 45.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-southeast-forest",
+      "properties": { "name": "东南丘陵林地", "category": "林地", "code": "03" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [110.2, 24.2],
+            [114.5, 22.6],
+            [119.8, 24.5],
+            [121.0, 27.2],
+            [118.0, 28.0],
+            [113.0, 27.2],
+            [109.8, 26.2],
+            [110.2, 24.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-southwest-forest",
+      "properties": { "name": "西南林区林地", "category": "林地", "code": "03" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [97.5, 24.0],
+            [103.0, 22.5],
+            [106.5, 24.5],
+            [106.0, 27.2],
+            [102.0, 28.2],
+            [98.5, 27.5],
+            [97.5, 24.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-inner-mongolia-grassland",
+      "properties": { "name": "内蒙古高原草地", "category": "草地", "code": "04" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [97.0, 40.5],
+            [105.0, 39.5],
+            [114.0, 41.0],
+            [120.0, 43.0],
+            [119.0, 47.5],
+            [112.0, 48.5],
+            [104.0, 46.0],
+            [98.0, 44.0],
+            [97.0, 40.5]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-tibet-grassland",
+      "properties": { "name": "青藏高原草地", "category": "草地", "code": "04" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [80.0, 31.0],
+            [88.0, 28.5],
+            [96.0, 29.0],
+            [100.5, 32.0],
+            [99.0, 36.0],
+            [91.0, 37.5],
+            [82.0, 36.0],
+            [79.0, 33.5],
+            [80.0, 31.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-tarim-other",
+      "properties": { "name": "塔里木荒漠其他", "category": "其他", "code": "12" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [77.0, 37.5],
+            [88.0, 38.8],
+            [91.5, 41.0],
+            [89.0, 43.0],
+            [82.0, 41.5],
+            [76.8, 39.5],
+            [77.0, 37.5]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "landuse-junggar-other",
+      "properties": { "name": "准噶尔荒漠其他", "category": "其他", "code": "12" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [83.0, 44.5],
+            [90.0, 44.5],
+            [92.0, 46.5],
+            [88.0, 47.5],
+            [83.5, 46.0],
+            [83.0, 44.5]
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -57,4 +57,16 @@ describe('V 组：投影适配', () => {
     expect(result).toEqual(extent);
     expect(result).not.toBe(extent);
   });
+
+  it('V7 CGCS2000（EPSG:4490）按经纬度视图处理，与 4326 数值等价', () => {
+    expect(isGeographic('EPSG:4490')).toBe(true);
+    expect(lonLatToView(KUNMING, 'EPSG:4490')).toEqual(KUNMING);
+    expect(viewToLonLat(KUNMING, 'EPSG:4490')).toEqual(KUNMING);
+
+    const extent = [100, 25, 102, 27];
+    const viewExtent = lonLatExtentToView(extent, 'EPSG:4490');
+    expect(viewExtent).toEqual(extent);
+    expect(viewExtent).not.toBe(extent);
+    expect(viewExtentToLonLat(viewExtent, 'EPSG:4490')).toEqual(extent);
+  });
 });

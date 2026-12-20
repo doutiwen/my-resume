@@ -68,6 +68,14 @@
         <input v-model="form.showScaleBar" type="checkbox" />
         <span>显示比例尺</span>
       </label>
+      <label class="check">
+        <input v-model="form.showNorthArrow" type="checkbox" />
+        <span>显示指北针</span>
+      </label>
+      <label class="check">
+        <input v-model="form.showCartouche" type="checkbox" />
+        <span>显示图签</span>
+      </label>
 
       <template v-if="legendItems.length">
         <label class="check">
@@ -132,6 +140,7 @@
   import { claimPanel, releasePanel } from '../../panelRegistry.js';
   import { composePrintCanvas } from './printCanvas.js';
   import {
+    CARTOUCHE_HEIGHT,
     computePrintBox,
     computeScaleDenominator,
     coverCrop,
@@ -151,7 +160,13 @@
     kernel: { type: Object, default: null },
     /** 图例数据，结构同 Legend 组件：[{ name?, entries: [{ label, color? }] }] */
     legendGroups: { type: Array, default: () => [] },
-    footerText: { type: String, default: 'OpenLayers 空间分析示例' },
+    /** 图名默认值 */
+    defaultTitle: { type: String, default: '用地选址合规预检图' },
+    /** 图签中的项目/范围名称 */
+    projectName: { type: String, default: '' },
+    /** 图签中的坐标系说明 */
+    crsText: { type: String, default: 'CGCS2000（EPSG:4490）' },
+    footerText: { type: String, default: '用地选址合规预检 · 演示数据，不作为审批法定依据' },
     /** 面板停靠位置，与内核 addWidget 的位置枚举一致 */
     placement: { type: String, default: 'top-right' },
     /** 在停靠位置基础上的像素偏移，便于与页面上其他挂件错开 */
@@ -172,11 +187,13 @@
   const viewTick = ref(0);
 
   const form = reactive({
-    title: '空间分析成果图',
+    title: props.defaultTitle,
     layout: 'landscape',
     paper: 'A4',
     marginMm: 15,
     showScaleBar: true,
+    showNorthArrow: true,
+    showCartouche: true,
     showLegend: true,
   });
 
@@ -240,7 +257,11 @@
       form.paper,
       form.marginMm,
       form.showScaleBar,
+      form.showNorthArrow,
+      form.showCartouche,
       form.showLegend,
+      props.projectName,
+      props.crsText,
       selectedLegendEntries.value.length,
       viewTick.value,
     ],
@@ -258,6 +279,16 @@
   }
 
   watch(() => props.kernel, bindKernel, { immediate: true });
+
+  // 切换拟用地范围时同步更新默认图名（用户仍可在面板内手动修改）
+  watch(
+    () => props.defaultTitle,
+    (title) => {
+      if (!title) return;
+      form.title = title;
+      invalidatePreview();
+    }
+  );
 
   function loadImage(src) {
     return new Promise((resolve, reject) => {
@@ -292,7 +323,12 @@
       const dataUrl = await kernel.toDataURL({ scale: exportScale });
       const mapImage = await loadImage(dataUrl);
 
-      const box = computePrintBox({ paperWidthPx: widthPx, paperHeightPx: heightPx, marginPx });
+      const box = computePrintBox({
+        paperWidthPx: widthPx,
+        paperHeightPx: heightPx,
+        marginPx,
+        cartoucheHeight: form.showCartouche ? CARTOUCHE_HEIGHT : 0,
+      });
       const crop = coverCrop(mapImage.width, mapImage.height, box.boxW, box.boxH);
       const metersPerPixel = kernel.getMetersPerPixel?.() ?? 0;
       // 裁切后实际覆盖的屏幕宽度，除以渲染倍率换回 CSS 像素
@@ -307,6 +343,7 @@
         ? (metersPerPixel * croppedCssWidth) / box.boxW
         : 0;
 
+      const dateText = formatDate(new Date());
       const canvas = composePrintCanvas({
         paperWidthPx: widthPx,
         paperHeightPx: heightPx,
@@ -317,7 +354,15 @@
         scaleBar: form.showScaleBar ? pickScaleBar(metersPerPaperPx) : null,
         scaleText,
         footerText: props.footerText,
-        dateText: formatDate(new Date()),
+        dateText,
+        showNorthArrow: form.showNorthArrow,
+        showCartouche: form.showCartouche,
+        cartouche: {
+          project: props.projectName || form.title,
+          crs: props.crsText,
+          date: dateText,
+          note: '演示数据，不作为审批法定依据',
+        },
       });
 
       previewUrl.value = canvas.toDataURL('image/png');
