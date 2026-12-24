@@ -119,12 +119,13 @@
   import { useRouter } from 'vue-router';
   import { SolarSystem } from './common/classes/SolarSystem.js';
   import { CONFIG } from './common/config.js';
-  import { PLANETS } from './common/data/planets.js';
+  import { PLANETS, SUN } from './common/data/planets.js';
   import { PROJECTS, getProject } from './common/data/projects.js';
   import useTransitionStore from '@/store/transition.js';
 
-  // 目录与行星共用同一份数据：planet 提供 3D 锚点与色点，projects 提供展示文案
-  const projectEntries = PLANETS.filter((planet) => planet.page && PROJECTS[planet.id]).map((planet) => ({
+  // 目录与天体共用同一份数据：planet 提供 3D 锚点与色点，projects 提供展示文案
+  // 恒星也参与目录（简历页挂在太阳上），因此这里把 SUN 与八大行星合并
+  const projectEntries = [SUN, ...PLANETS].filter((planet) => planet.page && PROJECTS[planet.id]).map((planet) => ({
     ...PROJECTS[planet.id],
     planetId: planet.id,
     path: planet.page.path,

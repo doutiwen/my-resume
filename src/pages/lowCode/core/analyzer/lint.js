@@ -14,7 +14,7 @@ export const RULES = Object.freeze({
   'unknown-variable': { title: '引用未知变量', level: 'warning' },
   'undefined-state': { title: '读取未定义的状态', level: 'warning' },
   'undefined-source': { title: '读取不存在的数据源', level: 'warning' },
-  'duplicate-source': { title: '数据源重名', level: 'warning' },
+  'duplicate-source': { title: '同名数据源配置不一致', level: 'warning' },
   'dead-channel': { title: '通道无人接收', level: 'warning' },
   'orphan-channel': { title: '通道无人发送', level: 'warning' },
 });
@@ -69,6 +69,26 @@ function indexDocument(doc) {
   };
   visit(doc, 'root');
   return { nodes, paths };
+}
+
+// 同名数据源的配置指纹：一致说明是有意复用同一份数据源，不算冲突
+function sourceConfigKey(node) {
+  const binding = node?.data || {};
+  return JSON.stringify([
+    binding.kind || '',
+    binding.url || '',
+    binding.method || '',
+    binding.params || null,
+    binding.headers || null,
+    binding.pick || '',
+    binding.value ?? null,
+    binding.expr || '',
+  ]);
+}
+
+function sameSourceConfig(nodes, ids) {
+  const keys = ids.map((id) => sourceConfigKey(nodes.get(id)));
+  return keys.every((key) => key === keys[0]);
 }
 
 /**
@@ -161,12 +181,12 @@ export function lint(doc, options = {}) {
           path: pathOf(consumerId),
           message: `sources.${key} 被读取，但没有任何节点发布这个数据源`,
         });
-      } else if (info.producers.length > 1) {
+      } else if (info.producers.length > 1 && !sameSourceConfig(nodes, info.producers)) {
         push({
           rule: 'duplicate-source',
           nodeId: info.producers[0],
           path: pathOf(info.producers[0]),
-          message: `数据源 ${key} 同时由 ${info.producers.length} 个节点发布（${typesOf(info.producers)}），后渲染的会覆盖先渲染的`,
+          message: `数据源 ${key} 同时由 ${info.producers.length} 个节点发布，且配置不一致（${typesOf(info.producers)}），后渲染的会覆盖先渲染的`,
         });
       }
       return;

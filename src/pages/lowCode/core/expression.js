@@ -409,11 +409,73 @@ export function evaluate(expression, scope = {}) {
   if (typeof expression !== 'string') return expression;
   if (!expression.trim()) return undefined;
   if (expression.length > MAX_LENGTH) throw new Error('表达式过长');
-  return evaluateAst(parse(expression), scope);
+  return evaluateAst(parseCached(expression), scope);
+}
+
+// AST 缓存：同一表达式在一轮渲染里会被反复求值（插值、条件、循环逐份），
+// 缓存语法树可省掉重复的 tokenize + parse；语法树只读，跨作用域复用是安全的
+const AST_CACHE_LIMIT = 500;
+const astCache = new Map();
+
+function parseCached(source) {
+  const hit = astCache.get(source);
+  if (hit) return hit;
+  const ast = parse(source);
+  // 简单封顶：写满就整体清空，避免长尾表达式把内存越撑越大
+  if (astCache.size >= AST_CACHE_LIMIT) astCache.clear();
+  astCache.set(source, ast);
+  return ast;
 }
 
 const SINGLE_TEMPLATE = /^\s*\{\{([\s\S]+?)\}\}\s*$/;
 const TEMPLATE = /\{\{\s*([\s\S]+?)\s*\}\}/g;
+
+// 模板编译缓存：把"静态文本 + 表达式 AST"的分段结果按源串缓存。
+// 模板插值是渲染期最频繁的一步，缓存后每次重渲染只做 AST 求值，
+// 不再重复做正则扫描与表达式解析。
+const TEMPLATE_CACHE_LIMIT = 500;
+const templateCache = new Map();
+
+// 单个表达式片段：解析成功存 AST，失败只留标记，求值时按原语义降级
+function compilePart(source) {
+  try {
+    return { ast: parseExpression(source) };
+  } catch {
+    return { failed: true };
+  }
+}
+
+function compileTemplate(source) {
+  const single = source.match(SINGLE_TEMPLATE);
+  // 只有"整串就是一个表达式"才保留原始类型；
+  // 多个 {{ }} 混排时首尾花括号也会被上面的正则匹配到，必须再确认内部没有嵌套
+  if (single && !single[1].includes('{{') && !single[1].includes('}}')) {
+    return { single: true, ...compilePart(single[1]) };
+  }
+  // 多段混排：拆成"文本 / 表达式"交替的序列；全局正则每次用新的，避免 lastIndex 串场
+  const pattern = new RegExp(TEMPLATE.source, 'g');
+  const parts = [];
+  let cursor = 0;
+  let match = pattern.exec(source);
+  while (match) {
+    if (match.index > cursor) parts.push({ text: source.slice(cursor, match.index) });
+    parts.push(compilePart(match[1]));
+    cursor = match.index + match[0].length;
+    match = pattern.exec(source);
+  }
+  if (cursor < source.length) parts.push({ text: source.slice(cursor) });
+  return { single: false, parts };
+}
+
+function getCompiled(source) {
+  const hit = templateCache.get(source);
+  if (hit) return hit;
+  const compiled = compileTemplate(source);
+  // 与 AST 缓存同样的封顶策略：写满整体清空
+  if (templateCache.size >= TEMPLATE_CACHE_LIMIT) templateCache.clear();
+  templateCache.set(source, compiled);
+  return compiled;
+}
 
 /**
  * 模板取值
@@ -421,22 +483,29 @@ const TEMPLATE = /\{\{\s*([\s\S]+?)\s*\}\}/g;
  */
 export function resolveTemplate(value, scope = {}) {
   if (typeof value !== 'string') return value;
-  const single = value.match(SINGLE_TEMPLATE);
-  // 只有"整串就是一个表达式"才保留原始类型；
-  // 多个 {{ }} 混排时首尾花括号也会被上面的正则匹配到，必须再确认内部没有嵌套
-  if (single && !single[1].includes('{{') && !single[1].includes('}}')) {
+  const compiled = getCompiled(value);
+  if (compiled.single) {
+    if (compiled.failed) return value;
     try {
-      return evaluate(single[1], scope);
+      return evaluateAst(compiled.ast, scope);
     } catch {
       return value;
     }
   }
-  return value.replace(TEMPLATE, (_, expression) => {
-    try {
-      const result = evaluate(expression, scope);
-      return result == null ? '' : String(result);
-    } catch {
-      return '';
+  let output = '';
+  for (const part of compiled.parts) {
+    // 静态片段直接拼接
+    if (part.text != null) {
+      output += part.text;
+      continue;
     }
-  });
+    if (part.failed) continue;
+    try {
+      const result = evaluateAst(part.ast, scope);
+      output += result == null ? '' : String(result);
+    } catch {
+      // 单段求值失败只丢这一段，不影响其它文本
+    }
+  }
+  return output;
 }

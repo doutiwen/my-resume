@@ -107,6 +107,13 @@ function validateNode(node, registry, path, issues, seenIds) {
       if (node.data.kind === DATA_KIND.HTTP && !node.data.url) {
         push(issues, `${path}.data.url`, 'HTTP 数据源缺少 url');
       }
+      // 查询参数与请求头都按对象存，值统一成字符串
+      for (const key of ['params', 'headers']) {
+        if (node.data[key] == null) continue;
+        if (!isPlainObject(node.data[key])) {
+          push(issues, `${path}.data.${key}`, `${key} 必须是对象`);
+        }
+      }
       if (node.data.kind === DATA_KIND.EXPR && !node.data.expr) {
         push(issues, `${path}.data.expr`, '表达式数据源缺少 expr');
       }

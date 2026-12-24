@@ -56,6 +56,7 @@
 
         <ActionEditor
           :action="action"
+          :extra="extra"
           @update="updateAction(bindingIndex, actionIndex, $event)"
         />
       </div>
@@ -80,11 +81,21 @@ const props = defineProps({
 });
 const emit = defineEmits(['update:modelValue']);
 
-const EVENT_OPTIONS = ['click', 'dblclick', 'mouseenter', 'change', 'input', 'submit', 'load'];
+const EVENT_OPTIONS = [
+  'click',
+  'dblclick',
+  'mouseenter',
+  'change',
+  'input',
+  'submit',
+  'close',
+  'load',
+];
 const ACTION_OPTIONS = [
   { label: '修改属性', value: 'setProps' },
   { label: '写入状态', value: 'setState' },
   { label: '跳转链接', value: 'navigate' },
+  { label: '切换页面', value: 'switchPage' },
   { label: '发送消息', value: 'emit' },
   { label: '发起请求', value: 'request' },
 ];

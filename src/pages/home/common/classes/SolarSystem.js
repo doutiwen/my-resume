@@ -165,6 +165,8 @@ export class SolarSystem {
     this.star = createStar(ctx);
     this.star.build();
     this.scene.add(this.star.group);
+    // 恒星也参与拾取：简历页挂在太阳上
+    this.pickTargets.push(this.star.pickMesh);
 
     this.planets = createPlanets(ctx);
     this.planets.forEach((planet) => {
@@ -514,8 +516,9 @@ export class SolarSystem {
     this.callbacks.onHoverChange?.(body ? body.data : null);
   }
 
-  /** 按行星 id 取天体实例，供首页目录做悬停联动与点击跳转 */
+  /** 按天体 id 取实例（含恒星），供首页目录做悬停联动与点击跳转 */
   getBodyById(id) {
+    if (this.star?.data.id === id) return this.star;
     return this.planets.find((planet) => planet.data.id === id) ?? null;
   }
 
@@ -535,12 +538,15 @@ export class SolarSystem {
     const distance = this.camera.position.distanceTo(worldPosition);
 
     planet.warping = true;
+    // 恒星没有轨道半径，按整组放大（本体 / 菲涅尔壳 / 日冕一起铺满视野）；
+    // 行星沿用原有做法，只放大本体网格
+    const isStar = planet.data.category === 'star';
     this.transition = {
       body: planet,
       t: 0,
-      fromScale: planet.currentScale,
-      // 放大到足以铺满视口的倍数
-      targetScale: Math.min(30, Math.max(4, distance / planet.radius)),
+      scaleTarget: isStar ? 'group' : 'mesh',
+      fromScale: isStar ? planet.group.scale.x : planet.currentScale,
+      targetScale: isStar ? 9 : Math.min(30, Math.max(4, distance / planet.radius)),
     };
   }
 
@@ -550,8 +556,9 @@ export class SolarSystem {
     transition.t = Math.min(1, transition.t + dt / CONFIG.transition.zoom);
 
     const eased = easeInQuad(transition.t);
-    // 直接改 Mesh 的 scale：缩放会作用到它的所有子节点（大气、云、环）
-    transition.body.mesh.scale.setScalar(lerp(transition.fromScale, transition.targetScale, eased));
+    // 直接改缩放：行星放大本体，恒星放大整组，两者都会带动其子节点
+    const target = transition.scaleTarget === 'group' ? transition.body.group : transition.body.mesh;
+    target.scale.setScalar(lerp(transition.fromScale, transition.targetScale, eased));
     // 冲刺时把泛光、横向光晕、残影与色散一起拉高，让画面“吞没”在光里
     // 知识点：这些参数都是 uniform 节点，运行时改 .value 即可，无需重建材质
     const fx = CONFIG.postfx;

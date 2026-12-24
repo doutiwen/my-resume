@@ -73,9 +73,9 @@ const RenderNode = defineComponent({
     });
 
     // 组件只用事件名上报，具体动作由内核解析
-    // 带上局部作用域，循环体里的 {{ item.xxx }} 才能在动作参数中取到值
-    const createTriggerEvent = (current, localScope) => (eventName) => {
-      triggerNodeEvent(current, eventName, store, ctx, localScope);
+    // 带上局部作用域与事件载荷，表单 values 等数据可在动作参数里直接读取
+    const createTriggerEvent = (current, localScope) => (eventName, payload) => {
+      triggerNodeEvent(current, eventName, store, ctx, localScope, payload);
     };
 
     // 数据源：只在绑定对象变化时解析，避免属性改动导致重复请求
@@ -91,8 +91,8 @@ const RenderNode = defineComponent({
       ctx.sources[name] = data;
     }
 
-    // 加载指定绑定；组件可通过 onRefresh 主动重跑
-    function loadBinding(binding) {
+    // 加载指定绑定；force 用于组件手动刷新，跳过请求缓存真正重打接口
+    function loadBinding(binding, force = false) {
       const token = ++loadToken;
       dataError.value = '';
       if (!binding) {
@@ -118,7 +118,7 @@ const RenderNode = defineComponent({
       }
       // HTTP 请求带加载与错误态
       dataStatus.value = 'loading';
-      resolveNodeData(binding, ctx, {})
+      resolveNodeData(binding, ctx, {}, { force })
         .then((result) => {
           if (token !== loadToken) return;
           runtimeData.value = result.data;
@@ -134,8 +134,8 @@ const RenderNode = defineComponent({
 
     watch(() => node.value?.data, (binding) => loadBinding(binding), { immediate: true });
 
-    // 供组件触发的数据刷新
-    const onRefresh = () => loadBinding(node.value?.data);
+    // 供组件触发的数据刷新：跳过缓存，真的重新请求
+    const onRefresh = () => loadBinding(node.value?.data, true);
 
 
     // 渲染计数放在生命周期里，避免在 render 期间改写响应式状态

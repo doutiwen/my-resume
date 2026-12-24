@@ -57,6 +57,10 @@ export class Star extends CelestialBody {
     this.mesh.name = 'sun-surface';
     this.group.add(this.mesh);
 
+    // 拾取球：太阳位于场景中心且体积大，用一个略大于本体的不可见球承接射线
+    // 与行星一致，交给 SolarSystem 统一登记到 pickTargets
+    this.group.add(this.createPickTarget(radius * 1.08));
+
     // 2. 菲涅尔外壳：让边缘出现毛边光
     // dot(法线, 视线) 在正对相机处≈1、边缘处≈0，所以 1-dot 在边缘最大
     const rim = pow(clamp(oneMinus(dot(normalView, positionViewDirection)), 0, 1), 2.6);

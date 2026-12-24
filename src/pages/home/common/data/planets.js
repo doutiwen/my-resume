@@ -36,14 +36,14 @@ export const TEXTURE_FILES = {
   milkyway: '2k_stars_milky_way.jpg',
 };
 
-/** 恒星：本场景只有太阳；暂不映射项目 */
+/** 恒星：本场景只有太阳；承载个人简历页 */
 export const SUN = {
   id: 'sun',
   category: 'star',
   display: { radius: 6 },
   themeColor: '#ffb347',
   textures: { surface: 'sun' },
-  page: null,
+  page: { path: '/txtResume' },
 };
 
 /**
@@ -70,8 +70,8 @@ export const PLANETS = [
     display: { radius: 1.35, orbit: 17, startAngle: 2.1 },
     themeColor: '#e6c88c',
     textures: { surface: 'venus' },
-    // 个人简介页
-    page: { path: '/txtResume' },
+    // 空位：预留给新增页面
+    page: null,
   },
   {
     id: 'earth',

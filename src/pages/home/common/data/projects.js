@@ -9,7 +9,7 @@ export const PROJECTS = {
     tags: ['Vue 3', 'JSON DSL', '代码生成'],
     metrics: ['零依赖导出', '节点级订阅', '命令式历史'],
   },
-  venus: {
+  sun: {
     title: '文字简历',
     kind: '简历',
     desc: '编辑式排版与纵深时间轴，一稿两投',

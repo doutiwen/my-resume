@@ -1,10 +1,26 @@
-// 数据源请求实现：超时、状态码与内容类型校验
+// 数据源与表单提交的请求实现：超时、状态码、内容类型与请求体
 export function createRequest({ timeout = 8000 } = {}) {
-  return async function request({ url, method = 'GET' }) {
+  return async function request({ url, method = 'GET', body, params, headers } = {}) {
+    let target = String(url || '');
+    if (params && typeof params === 'object') {
+      const query = new URLSearchParams(params).toString();
+      if (query) target += `${target.includes('?') ? '&' : '?'}${query}`;
+    }
+
+    const init = { method: method || 'GET' };
+    if (body != null) {
+      init.body = typeof body === 'string' ? body : JSON.stringify(body);
+      init.headers = { 'Content-Type': 'application/json', ...(headers || {}) };
+    } else if (headers) {
+      init.headers = headers;
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
+    init.signal = controller.signal;
+
     try {
-      const response = await fetch(url, { method, signal: controller.signal });
+      const response = await fetch(target, init);
       if (!response.ok) throw new Error(`请求失败 HTTP ${response.status}`);
       const type = response.headers.get('content-type') || '';
       const text = await response.text();

@@ -70,6 +70,29 @@ export function dispatchAction(
       pushLog({ kind: 'action', label: '跳转', from: sourceId, target: String(to) });
       break;
     }
+    // 切换多页容器：只改 activeKey，页面内容仍由同一份文档承载
+    case OP.SWITCH_PAGE: {
+      const targetId = op.target || sourceId;
+      const page = resolveTemplate(op.payload?.page, scope);
+      if (!page) {
+        context?.logger?.warn?.('switchPage 动作缺少页面 key');
+        break;
+      }
+      let switched = false;
+      store.commit((doc) => {
+        const node = findNode(doc, targetId)?.node;
+        if (!node) return [];
+        node.props = { ...node.props, activeKey: String(page) };
+        switched = true;
+        return [targetId];
+      });
+      if (!switched) {
+        context?.logger?.warn?.(`switchPage 目标节点不存在: ${targetId}`);
+        break;
+      }
+      pushLog({ kind: 'action', label: '切换页面', from: sourceId, target: `${targetId}:${page}` });
+      break;
+    }
     // 发送消息：携带值广播给代码订阅者与 message:<channel> 绑定
     case OP.EMIT: {
       const channel = op.payload?.channel;
@@ -85,7 +108,7 @@ export function dispatchAction(
     }
     // 发起请求：成功后可把结果广播到指定通道
     case OP.REQUEST: {
-      const url = op.payload?.url;
+      const url = resolveTemplate(op.payload?.url, scope);
       if (!url) {
         context?.logger?.warn?.('request 动作缺少 url');
         break;
@@ -95,8 +118,16 @@ export function dispatchAction(
         break;
       }
       const channel = op.payload?.channel;
+      const body = resolveTemplate(op.payload?.body, scope);
+      const params = resolveTemplate(op.payload?.params, scope);
       context
-        .request({ url, method: op.payload?.method || 'GET' })
+        .request({
+          url,
+          method: op.payload?.method || 'GET',
+          body,
+          params,
+          headers: op.payload?.headers,
+        })
         .then((result) => {
           pushLog({ kind: 'request', label: '请求成功', from: sourceId, target: url });
           if (!channel) return;
@@ -150,12 +181,13 @@ function broadcast(channel, detail, store, context, depth, localScope = null) {
 }
 
 // 触发某节点上绑定的全部事件（供渲染单元调用）
-// localScope 来自循环体，保证同一份数据里的动作参数能取到正确的 item
-export function triggerNodeEvent(node, eventName, store, context, localScope = null) {
+// payload 为事件携带的数据（如表单 values），动作里可用 {{ event.xxx }} 读取
+export function triggerNodeEvent(node, eventName, store, context, localScope = null, payload = null) {
   const bindings = (node.events || []).filter((binding) => binding.on === eventName);
+  const detail = { name: eventName, ...(payload && typeof payload === 'object' ? payload : {}) };
   for (const binding of bindings) {
     for (const action of binding.actions || []) {
-      dispatchAction(action, node.id, store, context, 0, { name: eventName }, localScope);
+      dispatchAction(action, node.id, store, context, 0, detail, localScope);
     }
   }
 }

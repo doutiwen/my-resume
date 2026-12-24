@@ -6,11 +6,13 @@
     </header>
 
     <section class="landing__hero">
-      <h1>拖拽搭页，数据驱动，一键带走</h1>
-      <p>组件、状态、事件与导出来自同一份文档：编辑时所见，导出后即可运行。</p>
+      <h1>选一个模板，改几处，带走一个可运行的页面</h1>
+      <p>组件、状态、事件与导出来自同一份文档：编辑时所见，导出后即可运行。
+        数据源向导、表单提交、多页面与弹层动线，也都能在画布上直接配出来。</p>
       <div class="landing__actions">
-        <el-button type="primary" @click="enter('')">开始搭页面</el-button>
-        <el-button @click="openPreview">看示例页</el-button>
+        <el-button type="primary" @click="enter('templates')">从模板开始</el-button>
+        <el-button @click="enter('')">空白画布</el-button>
+        <el-button text @click="openPreview">看示例页</el-button>
       </div>
     </section>
 
@@ -36,7 +38,7 @@
 <script setup>
 const emit = defineEmits(['enter']);
 
-// 四个入口卡片：try 为进入编辑器后要演示的能力
+// 能力卡片：try 为进入编辑器后要演示的能力，其余直接进入编辑器
 const cards = [
   {
     key: 'single',
@@ -57,8 +59,18 @@ const cards = [
   },
   {
     key: 'data',
-    title: '数据源与表达式',
-    desc: '静态、表达式、HTTP 三种数据源，模板中直接引用结果。',
+    title: '数据源向导',
+    desc: '粘贴一段示例响应就推断出可引用字段，点一下插进文本；查询参数、请求头与「试请求」都在面板里。',
+  },
+  {
+    key: 'form',
+    title: '表单闭环',
+    desc: '必填、长度、正则校验与提交中/成功/失败状态内置，填个接口地址就能直接提交。',
+  },
+  {
+    key: 'pages',
+    title: '多页面、弹层与切页',
+    desc: '多页容器承载流程，「切换页面」串起提交与结果页；弹层的打开与关闭同样是 setProps 动作。',
   },
 ];
 

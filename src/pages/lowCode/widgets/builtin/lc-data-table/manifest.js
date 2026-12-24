@@ -10,8 +10,8 @@ export default defineManifest({
     {
       section: SECTION.PROPS,
       name: 'columns',
-      label: '列配置（{ key, title, width, align }）',
-      control: CONTROL.JSON,
+      label: '列配置',
+      control: CONTROL.COLUMNS,
     },
     {
       section: SECTION.PROPS,

@@ -56,6 +56,34 @@
       />
     </template>
 
+    <!-- 切换页面：目标多页容器里配置过的页面 -->
+    <template v-else-if="action.type === 'switchPage'">
+      <el-select
+        v-if="pageOptions.length"
+        :model-value="action.payload?.page"
+        size="small"
+        placeholder="选择目标页面"
+        @update:model-value="patchPayload({ page: $event })"
+      >
+        <el-option
+          v-for="page in pageOptions"
+          :key="page.key"
+          :label="`${page.title}（${page.key}）`"
+          :value="page.key"
+        />
+      </el-select>
+      <el-input
+        v-else
+        :model-value="action.payload?.page"
+        size="small"
+        placeholder="页面 key，如 page2"
+        @update:model-value="patchPayload({ page: $event })"
+      />
+      <p v-if="!pageOptions.length" class="action-editor__tip">
+        在上方「目标节点」选中多页容器即可选页，也可以直接填 page1~page6
+      </p>
+    </template>
+
     <!-- 发送消息：作用域 + 容器 + 通道名 -->
     <template v-else>
       <el-select
@@ -97,8 +125,28 @@ import { composeChannel, normalizeChannel } from '../../core/channel';
 
 const props = defineProps({
   action: { type: Object, required: true },
+  // 面板注入：nodes 用于切换页面时列出目标容器已配置的页面
+  extra: { type: Object, default: () => ({}) },
 });
 const emit = defineEmits(['update']);
+
+// 切换页面的候选页：来自目标多页容器的 props.pages
+const pageOptions = computed(() => {
+  const nodes = props.extra?.nodes || [];
+  const target = nodes.find((node) => node.id === props.action.target);
+  const pages = Array.isArray(target?.pages) ? target.pages : [];
+  return pages
+    .map((page, index) => {
+      if (page && typeof page === 'object') {
+        return {
+          key: String(page.key || `page${index + 1}`),
+          title: String(page.title || page.key || `页面 ${index + 1}`),
+        };
+      }
+      return { key: String(page), title: String(page) };
+    })
+    .filter((page) => /^page[1-6]$/.test(page.key));
+});
 
 // ---------- 消息通道的结构化编辑 ----------
 const initial = normalizeChannel(props.action.payload?.channel);
@@ -227,5 +275,11 @@ function patchPayload(partial) {
 }
 .action-editor__value {
   flex: 1;
+}
+.action-editor__tip {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #8c959f;
 }
 </style>

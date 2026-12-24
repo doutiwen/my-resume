@@ -10,6 +10,7 @@
     "prebuild": "node scripts/copy-cesium.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench:lowcode": "vitest run src/pages/lowCode/editor/__tests__/kernel-bench.spec.js",
     "verify:scaffold": "node scripts/verify-scaffold.mjs",
     "process:geojson": "node scripts/process-geojson.js"
   },

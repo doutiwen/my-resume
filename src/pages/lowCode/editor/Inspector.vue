@@ -40,6 +40,7 @@
             :key="field.name"
             :field="field"
             :model-value="node.props?.[field.name]"
+            :extra="field.control === CONTROL.COLUMNS ? contentExtra : undefined"
             @update:model-value="onContent(field, $event)"
           />
         </el-collapse-item>
@@ -65,7 +66,12 @@
         </el-collapse-item>
 
         <el-collapse-item title="数据" name="data">
-          <FieldRow :field="dataField" :model-value="node.data" @update:model-value="onData" />
+          <FieldRow
+            :field="dataField"
+            :model-value="node.data"
+            :extra="dataExtra"
+            @update:model-value="onData"
+          />
         </el-collapse-item>
 
         <el-collapse-item title="循环" name="repeat">
@@ -89,7 +95,9 @@
 <script setup>
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
 import { CONTROL, STYLE_FIELDS, walk } from '../core/index.js';
+import { insertFieldRef, collectSources } from '../core/datasource';
 import FieldRow from './FieldRow.vue';
+import { getInsertionPoint, rememberInsertionPoint } from './insertion-point';
 
 const props = defineProps({
   store: { type: Object, required: true },
@@ -136,15 +144,53 @@ function isFieldVisible(field, source) {
 const contentFields = computed(() =>
   (manifest.value?.propsSchema || [])
     .filter((field) => field.section === 'props')
-    .filter((field) => isFieldVisible(field, node.value?.props)),
+    .filter((field) => isFieldVisible(field, node.value?.props))
+    // 带上节点 id，文本控件据此把光标位置记到正确节点名下
+    .map((field) => ({ ...field, ownerId: node.value?.id })),
 );
 const styleFields = computed(() =>
   STYLE_FIELDS.map((field) => ({ ...field, section: 'style' })).filter((field) =>
     isFieldVisible(field, node.value?.style),
   ),
 );
+// 列配置控件需要当前节点的数据源样本，用于"从数据源生成列"
+const contentExtra = computed(() => ({
+  nodeId: node.value?.id || '',
+  data: node.value?.data || null,
+}));
+
 const eventField = { section: 'events', name: 'events', label: '事件', control: CONTROL.EVENT_LIST };
 const dataField = { section: 'data', name: 'data', label: '数据源', control: CONTROL.DATA_SOURCE };
+
+// 文本字段：数据源向导里点字段时写进这里的文案（文本、按钮等组件都用 text 承载内容）
+const textField = computed(
+  () =>
+    (manifest.value?.propsSchema || []).find(
+      (field) => field.section === 'props' && field.name === 'text',
+    ) || null,
+);
+
+// 数据源向导的上下文：当前节点可写文本时提供插入，否则只保留复制；
+// sources 是文档里已命名的数据源，面板可直接复用同一份配置
+const dataExtra = computed(() => ({
+  nodeId: node.value?.id || '',
+  target: textField.value?.label || '',
+  insertRef: textField.value ? insertRef : null,
+  sources: collectSources(props.store.root, { excludeId: node.value?.id || '' }),
+}));
+
+// 向导点字段：按记录的光标插到文本里，没有光标就追加
+function insertRef(ref) {
+  const field = textField.value;
+  const current = node.value;
+  if (!field || !current) return '';
+  const before = String(current.props?.[field.name] ?? '');
+  const { text, caret } = insertFieldRef(before, ref, getInsertionPoint(current.id, field.name));
+  props.commands.updateProps(current.id, { [field.name]: text });
+  // 光标跟着引用走，连续点多个字段时按点击顺序往后拼
+  rememberInsertionPoint({ nodeId: current.id, field: field.name, start: caret, end: caret });
+  return `已插入到「${field.label}」`;
+}
 
 // 循环配置：list 是表达式，其余是循环体内的局部变量名
 const repeatFields = [
@@ -236,12 +282,17 @@ function onPageState(value) {
   props.commands.updatePageState(value || {});
 }
 
-// 事件动作的目标节点下拉数据
+// 事件动作的目标节点下拉数据；多页容器带上已配置的页面，便于"切换页面"选页
 const allNodes = computed(() => {
   const list = [];
   void props.store.meta.version; // 依赖文档版本，增删节点后刷新
   walk(props.store.root, (item) => {
-    list.push({ id: item.id, title: props.registry.get(item.type)?.title || item.type });
+    const pages = Array.isArray(item.props?.pages) ? item.props.pages : null;
+    list.push({
+      id: item.id,
+      title: props.registry.get(item.type)?.title || item.type,
+      ...(pages ? { pages } : {}),
+    });
   });
   return list;
 });

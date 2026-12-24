@@ -4,6 +4,7 @@ import pageManifest from './builtin/lc-page/manifest';
 import boxManifest from './builtin/lc-box/manifest';
 import textManifest from './builtin/lc-text/manifest';
 import buttonManifest from './builtin/lc-button/manifest';
+import imageManifest from './builtin/lc-image/manifest';
 import dataViewManifest from './builtin/lc-data-view/manifest';
 import chartManifest from './builtin/lc-chart/manifest';
 import dataTableManifest from './builtin/lc-data-table/manifest';
@@ -13,6 +14,8 @@ import jsonViewManifest from './builtin/lc-json-view/manifest';
 import tabsManifest from './builtin/lc-tabs/manifest';
 import realtimeLineManifest from './builtin/lc-realtime-line/manifest';
 import ifManifest from './builtin/lc-if/manifest';
+import pagesManifest from './builtin/lc-pages/manifest';
+import dialogManifest from './builtin/lc-dialog/manifest';
 
 const builtinProvider = {
   id: 'builtin',
@@ -23,6 +26,7 @@ const builtinProvider = {
     boxManifest,
     textManifest,
     buttonManifest,
+    imageManifest,
     dataViewManifest,
     chartManifest,
     dataTableManifest,
@@ -32,6 +36,8 @@ const builtinProvider = {
     tabsManifest,
     realtimeLineManifest,
     ifManifest,
+    pagesManifest,
+    dialogManifest,
   ],
 };
 

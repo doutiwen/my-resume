@@ -8,9 +8,12 @@ import { installBuiltinWidgets } from '../index';
 const NEW_TYPES = [
   'LcChart',
   'LcDataTable',
+  'LcDialog',
   'LcForm',
   'LcFormItem',
+  'LcImage',
   'LcJsonView',
+  'LcPages',
   'LcTabs',
   'LcRealtimeLine',
 ];
@@ -18,9 +21,12 @@ const NEW_TYPES = [
 const EXPECTED_GROUP = {
   LcChart: GROUP.CHART,
   LcDataTable: GROUP.DISPLAY,
+  LcDialog: GROUP.LAYOUT,
   LcForm: GROUP.FORM,
   LcFormItem: GROUP.FORM,
+  LcImage: GROUP.VISUAL,
   LcJsonView: GROUP.DISPLAY,
+  LcPages: GROUP.LAYOUT,
   LcTabs: GROUP.LAYOUT,
   LcRealtimeLine: GROUP.CHART,
 };
@@ -73,6 +79,15 @@ describe('新增内置组件', () => {
       'tab5',
       'tab6',
     ]);
+    expect(registry.get('LcPages').container.slots.map((slot) => slot.name)).toEqual([
+      'page1',
+      'page2',
+      'page3',
+      'page4',
+      'page5',
+      'page6',
+    ]);
+    expect(registry.get('LcDialog').container.slots.map((slot) => slot.name)).toEqual(['default']);
 
     const doc = makeNode('root', 'LcPage', {
       slots: {
@@ -81,6 +96,7 @@ describe('新增内置组件', () => {
             data: { kind: 'static', value: [{ label: 'A', value: 1 }] },
           }),
           makeNode('table', 'LcDataTable'),
+          makeNode('image', 'LcImage'),
           makeNode('json', 'LcJsonView'),
           makeNode('realtime', 'LcRealtimeLine'),
           makeNode('form', 'LcForm', {
@@ -88,6 +104,20 @@ describe('新增内置组件', () => {
           }),
           makeNode('tabs', 'LcTabs', {
             slots: { tab1: [makeNode('t1', 'LcText')], tab2: [] },
+          }),
+          makeNode('pages', 'LcPages', {
+            props: {
+              pages: [
+                { key: 'page1', title: '首页' },
+                { key: 'page2', title: '第二页' },
+              ],
+              activeKey: 'page1',
+            },
+            slots: { page1: [makeNode('p1', 'LcText')], page2: [] },
+          }),
+          makeNode('dialog', 'LcDialog', {
+            props: { visible: false, title: '弹层' },
+            slots: { default: [makeNode('d1', 'LcText')] },
           }),
         ],
       },

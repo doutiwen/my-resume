@@ -48,6 +48,8 @@ export function createContext(options = {}) {
   // 页面级共享状态与数据源结果，编辑器与预览页各自注入
   const pageState = state || reactive({});
   const pageSources = sources || reactive({});
+  // 页面级请求缓存：多个节点复用同一份数据源时只打一次接口
+  const requestCache = new Map();
 
   // 所有表达式默认都能读到 state / sources
   const withScope = (scope) => ({ state: pageState, sources: pageSources, ...(scope || {}) });
@@ -58,6 +60,8 @@ export function createContext(options = {}) {
     state: pageState,
     sources: pageSources,
     bus: bus || null,
+    // 相同的 HTTP 数据源配置共用一次请求，组件刷新时可用 force 绕过
+    requestCache,
     // 文本插值
     expr: (template, scope) => resolveTemplate(template, withScope(scope)),
     // 条件求值：解析失败只告警，不阻断渲染

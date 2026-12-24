@@ -9,6 +9,8 @@ import ColorControl from './ColorControl.vue';
 import SizeControl from './SizeControl.vue';
 import JsonControl from './JsonControl.vue';
 import DataSourceControl from './DataSourceControl.vue';
+import ColumnEditor from './ColumnEditor.vue';
+import KeyValueEditor from './KeyValueEditor.vue';
 import EventListControl from './EventListControl.vue';
 
 const MAP = {
@@ -21,6 +23,8 @@ const MAP = {
   [CONTROL.SIZE]: SizeControl,
   [CONTROL.JSON]: JsonControl,
   [CONTROL.DATA_SOURCE]: DataSourceControl,
+  [CONTROL.COLUMNS]: ColumnEditor,
+  [CONTROL.KEY_VALUE]: KeyValueEditor,
   [CONTROL.EVENT_LIST]: EventListControl,
 };
 

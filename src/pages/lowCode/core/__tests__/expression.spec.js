@@ -138,3 +138,41 @@ describe('evaluate 安全限制', () => {
     expect(() => evaluate('a'.repeat(600))).toThrow();
   });
 });
+
+// 求值走了语法树缓存：同一表达式重复求值，结果必须与作用域严格对应
+describe('evaluate 语法树缓存', () => {
+  it('同一表达式在不同作用域下各自求值', () => {
+    const expression = 'count * 2';
+    expect(evaluate(expression, { count: 2 })).toBe(4);
+    expect(evaluate(expression, { count: 5 })).toBe(10);
+  });
+
+  it('非法表达式每次都按失败处理，不会被缓存成结果', () => {
+    const expression = 'state.';
+    expect(() => evaluate(expression)).toThrow();
+    expect(() => evaluate(expression)).toThrow();
+    // 与合法表达式混跑时互不干扰
+    expect(evaluate('state.value', { state: { value: 1 } })).toBe(1);
+  });
+});
+
+// 模板走了编译缓存：分段结果按源串复用，命中后结果仍必须与作用域一致
+describe('resolveTemplate 编译缓存', () => {
+  it('同一模板在不同作用域下各自求值', () => {
+    const template = '{{ a }} + {{ b }}';
+    expect(resolveTemplate(template, { a: 1, b: 2 })).toBe('1 + 2');
+    expect(resolveTemplate(template, { a: 'x', b: 'y' })).toBe('x + y');
+  });
+
+  it('空值渲染成空串，静态文本与 0 原样保留', () => {
+    const template = '前缀 {{ missing }} 后缀';
+    expect(resolveTemplate(template, {})).toBe('前缀  后缀');
+    expect(resolveTemplate(template, { missing: null })).toBe('前缀  后缀');
+    expect(resolveTemplate('{{ n }} 件', { n: 0 })).toBe('0 件');
+  });
+
+  it('单段模板继续保留原始类型', () => {
+    expect(resolveTemplate('{{ items }}', { items: [1, 2] })).toEqual([1, 2]);
+    expect(resolveTemplate('{{ flag }}', { flag: false })).toBe(false);
+  });
+});

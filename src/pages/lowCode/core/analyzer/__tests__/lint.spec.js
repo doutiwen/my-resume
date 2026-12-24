@@ -88,14 +88,29 @@ describe('lint 规则', () => {
     expect(orphan.issues.map((item) => item.rule)).toEqual(['orphan-channel']);
   });
 
-  it('同一数据源被多个节点发布时报重名', () => {
+  it('同一数据源被多个节点发布且配置不一致时报重名', () => {
     const doc = makeDoc([
       { id: 'a', type: 'LcText', props: {}, style: {}, events: [], data: { kind: 'static', name: 'rows', value: [] } },
-      { id: 'b', type: 'LcText', props: {}, style: {}, events: [], data: { kind: 'static', name: 'rows', value: [] } },
+      { id: 'b', type: 'LcText', props: {}, style: {}, events: [], data: { kind: 'static', name: 'rows', value: [{ id: 1 }] } },
     ]);
     const issues = lint(doc).issues;
     expect(issues.map((item) => item.rule)).toEqual(['duplicate-source']);
     expect(issues[0].message).toContain('2 个节点');
+  });
+
+  it('配置一致的同名数据源属于有意复用，不报重名', () => {
+    const shared = {
+      kind: 'http',
+      name: 'orders',
+      url: '/api/orders',
+      method: 'GET',
+      pick: 'data.list',
+    };
+    const doc = makeDoc([
+      { id: 'a', type: 'LcText', props: {}, style: {}, events: [], data: { ...shared } },
+      { id: 'b', type: 'LcChart', props: {}, style: {}, events: [], data: { ...shared } },
+    ]);
+    expect(lint(doc).issues).toEqual([]);
   });
 
   it('读取不存在的数据源时报错且不可自动修复', () => {

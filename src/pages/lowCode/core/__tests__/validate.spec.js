@@ -116,6 +116,32 @@ describe('validateDocument', () => {
     ];
     expect(getErrors(validateDocument(doc, registry))).toHaveLength(0);
   });
+
+  it('HTTP 数据源的 params/headers 必须是对象', () => {
+    const doc = makeDocument();
+    doc.slots.default[0].data = {
+      kind: 'http',
+      name: 'orders',
+      url: '/api/orders',
+      params: ['page=1'],
+      headers: 'token',
+    };
+    const messages = getErrors(validateDocument(doc, registry)).map((issue) => issue.message);
+    expect(messages.some((text) => text.includes('params'))).toBe(true);
+    expect(messages.some((text) => text.includes('headers'))).toBe(true);
+  });
+
+  it('对象形式的 params/headers 可以通过', () => {
+    const doc = makeDocument();
+    doc.slots.default[0].data = {
+      kind: 'http',
+      name: 'orders',
+      url: '/api/orders',
+      params: { page: '1' },
+      headers: { Authorization: 'Bearer t' },
+    };
+    expect(getErrors(validateDocument(doc, registry))).toHaveLength(0);
+  });
 });
 
 describe('normalizeDocument', () => {

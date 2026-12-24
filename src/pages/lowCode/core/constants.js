@@ -41,6 +41,10 @@ export const CONTROL = Object.freeze({
   SIZE: 'Size',
   JSON: 'Json',
   DATA_SOURCE: 'DataSource',
+  // 表格列配置：行式编辑 + 从数据源字段一键生成
+  COLUMNS: 'Columns',
+  // 键值对行式编辑：查询参数、请求头等
+  KEY_VALUE: 'KeyValue',
   EVENT_LIST: 'EventList',
 });
 
@@ -49,6 +53,8 @@ export const OP = Object.freeze({
   SET_PROPS: 'setProps',
   SET_STATE: 'setState',
   NAVIGATE: 'navigate',
+  // 切换多页容器的当前页：target 是多页容器，payload.page 是页面 key
+  SWITCH_PAGE: 'switchPage',
   EMIT: 'emit',
   REQUEST: 'request',
 });

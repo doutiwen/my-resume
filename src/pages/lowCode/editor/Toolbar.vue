@@ -1,6 +1,9 @@
 <template>
   <header class="toolbar">
-    <div class="toolbar__brand">低代码工作台</div>
+    <div class="toolbar__lead">
+      <slot name="back" />
+      <span class="toolbar__brand">低代码工作台</span>
+    </div>
 
     <div class="toolbar__group">
       <el-button
@@ -62,6 +65,11 @@ const emit = defineEmits(['update:mode']);
   background: #fff;
   border-bottom: 1px solid #e4e8ee;
 }
+.toolbar__lead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .toolbar__brand {
   font-weight: 600;
   font-size: 15px;
@@ -80,6 +88,9 @@ const emit = defineEmits(['update:mode']);
 }
 .toolbar__extra {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 </style>

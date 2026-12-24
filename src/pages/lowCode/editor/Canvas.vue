@@ -17,9 +17,37 @@
     @scroll="onCanvasScroll"
     @contextmenu="openContextMenu"
   >
-    <div class="canvas__inner" :style="{ zoom }">
+    <div class="canvas__inner" :style="{ zoom, maxWidth: `${STAGE_WIDTH}px` }">
       <!-- 用 key 强制在编辑/预览切换时重建，保证注入的 mode 生效 -->
       <LcRenderer :key="mode" :store="store" :context="context" :mode="mode" />
+
+      <!-- 空画布引导：覆盖在空白页上，按钮之外不拦截拖拽与落点 -->
+      <div v-if="isEmpty" class="canvas__empty">
+        <div class="canvas__empty-card">
+          <span class="canvas__empty-eyebrow">画布是空的</span>
+          <h3 class="canvas__empty-title">从模板开始，或拖入第一个组件</h3>
+          <p class="canvas__empty-desc">模板已经配好布局与交互，套用后直接改文案即可。</p>
+          <div class="canvas__empty-actions">
+            <button
+              type="button"
+              class="canvas__empty-btn is-primary"
+              @mousedown.stop
+              @click.stop="emit('empty-action', 'templates')"
+            >
+              浏览模板
+            </button>
+            <button
+              type="button"
+              class="canvas__empty-btn"
+              @mousedown.stop
+              @click.stop="emit('empty-action', 'sample')"
+            >
+              恢复示例页
+            </button>
+          </div>
+          <p class="canvas__empty-hint">也可以把左侧「组件」拖到画布中</p>
+        </div>
+      </div>
     </div>
 
     <!-- 选中/悬停框与插入线都是画布层，不参与节点布局 -->
@@ -104,6 +132,19 @@ const dropLine = ref(null);
 const guide = ref({ x: null, y: null });
 const marquee = ref(null); // 框选矩形（画布坐标系）
 const zoom = ref(1);
+
+// 画布宽度固定在桌面档：本项目只面向桌面编辑，不做移动/平板适配，因此不再提供设备切换
+const STAGE_WIDTH = 880;
+
+// 空画布引导：切模板 / 恢复示例由编辑器决定，画布只上报意图
+const emit = defineEmits(['empty-action']);
+
+// 根节点没有任何子节点时展示引导；预览态不打断真实页面
+const isEmpty = computed(() => {
+  void props.store.meta.version;
+  if (props.mode !== 'edit') return false;
+  return !Object.values(props.store.root.slots || {}).some((list) => list && list.length);
+});
 
 // 吸附阈值（屏幕像素）
 const SNAP_DISTANCE = 6;
@@ -622,13 +663,19 @@ function onNodeDragEnd() {
 }
 
 function resolveDropTarget(event) {
+  // 多页容器会标记当前页面插槽，落点优先使用它
+  const slotEl = event.target?.closest?.('[data-lc-slot]');
+  const preferredSlot = slotEl?.getAttribute('data-lc-slot') || '';
   let id = getNodeIdFromEvent(event, canvasRef.value);
   while (id) {
     const node = props.store.getNode(id);
     if (!node) return null;
     const manifest = props.registry.get(node.type);
     if (manifest?.container) {
-      const slotName = manifest.container.slots[0]?.name;
+      const slotName =
+        preferredSlot && manifest.container.slots.some((slot) => slot.name === preferredSlot)
+          ? preferredSlot
+          : manifest.container.slots[0]?.name;
       if (!slotName) return null;
       const childIds = (node.slots?.[slotName] || []).map((child) => child.id);
       return {
@@ -741,9 +788,81 @@ function onDrop(event) {
   background: #eef1f5;
 }
 .canvas__inner {
-  max-width: 880px;
+  position: relative;
   margin: 0 auto;
   transform-origin: top center;
+}
+
+/* 空画布引导：卡片本身不拦截事件，只有按钮可点 */
+.canvas__empty {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.canvas__empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  padding: 24px;
+  border: 1px dashed #c9d6e6;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+  text-align: center;
+  pointer-events: none;
+}
+.canvas__empty-eyebrow {
+  font-size: 12px;
+  color: #8c959f;
+}
+.canvas__empty-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: #1f2328;
+}
+.canvas__empty-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #57606a;
+}
+.canvas__empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.canvas__empty-btn {
+  padding: 7px 14px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: opacity 0.15s ease;
+}
+.canvas__empty-btn.is-primary {
+  border-color: #1677ff;
+  background: #1677ff;
+  color: #fff;
+}
+.canvas__empty-btn:hover {
+  opacity: 0.86;
+}
+.canvas__empty-hint {
+  margin: 0;
+  font-size: 11px;
+  color: #a3acb6;
 }
 .canvas__box {
   position: absolute;
