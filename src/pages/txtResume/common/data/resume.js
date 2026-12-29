@@ -255,6 +255,18 @@ export const periodNumber = (period) => {
 
 export const formatPeriod = (item) => `${item.start} — ${item.end ?? '至今'}`;
 
+// 在岗时长：按「X 年 Y 个月」表述，进行中的条目算到数据更新时间。
+// 入参既可以是 "2019.09" 这种字符串，也可以直接是小数年份
+const toYearValue = (value) => (typeof value === 'number' ? value : periodNumber(value));
+
+export const formatDuration = (start, end) => {
+  const months = Math.max(1, Math.round((toYearValue(end) - toYearValue(start)) * 12));
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  if (!years) return `${rest} 个月`;
+  return rest ? `${years} 年 ${rest} 个月` : `${years} 年`;
+};
+
 export const formatRange = (start, end) => `${start} — ${end ?? '至今'}`;
 
 // 按时间正序（3D 时间轴用）与倒序（屏幕列表用）各导出一份

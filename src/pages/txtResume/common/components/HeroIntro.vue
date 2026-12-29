@@ -71,7 +71,6 @@
     const pick = (name) => styles.getPropertyValue(name).trim();
     return {
       bg: pick('--rp-bg'),
-      line: pick('--rp-line-solid'),
       text3: pick('--rp-text-3'),
       accent: pick('--rp-accent'),
     };

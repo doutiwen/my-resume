@@ -39,9 +39,8 @@ src/pages/txtResume/
     │   └── ResumePrint.vue       纸面视图（传统双栏模板）
     ├── three/
     │   ├── buildNodes.js         履历 → 3D 布局（纯函数）
-    │   └── Timeline3D.js         Three 场景：相机推进、刻度、按需渲染
+    │   └── Timeline3D.js         Three 场景：轨道 / 站牌 / 扫描线、按需渲染
     ├── composables/
-    │   ├── useScrollProgress.js  元素滚动进度（rAF 节流）
     │   ├── useReducedMotion.js   系统「减少动效」偏好
     │   └── useCountUp.js         数字计数
     ├── directives/reveal.js      v-reveal：进入视口淡入上移，只触发一次
@@ -109,24 +108,56 @@ meta:         { updatedAt, version }                     // updatedAt 参与时�
 
 **布局约定**：`Z 轴 = 时间`（远端是过去，近端是现在），工作经历向上生长，项目向下生长，教育贴着轴线。这个约定写在 `buildNodes.js` 顶部，所有几何都从它推导。
 
+**语义映射**（这一版重点解决「动是动了，但看不出是什么」）：
+
+| 场景元素 | 表示什么 |
+| --- | --- |
+| 两条钢轨 + 枕木 | 一条向时间深处延伸的轨道，给纵深一个熟悉参照物 |
+| 跨轨门架 | 一段经历 |
+| 站台牌（编号 + 时间段 / 职位 / 在岗时长） | 这段经历的可读信息；背板与吊臂让它挂在横梁上而不是浮在画面里 |
+| 年份刻度尺（尺身 + 每年短齿 + 五年长齿） | 时间尺度；当前站点起始年份的刻度换成朱砂并拔高一截 |
+| 终点 NOW 虚线 + 车挡 | 时间轴的终点（数据更新时间），轨道到此为止 |
+| 朱砂扫描线 + 已走过的钢轨高亮 | 当前读到的时间位置 |
+| 左上角 `TIME AXIS / 年份 / N 段` | 与站牌同步的读数 |
+
 **分工**：
 
-- `buildNodes.js`：纯函数，把 `timeline + span` 映射成节点（`startZ / endZ / dir / height`）与年份刻度。没有任何 Three 依赖，可以单独单测。
-- `Timeline3D.js`：只画轴线、年份刻度、柱体与时长尾线，**不渲染 3D 文字**。
-- `TimelineStage.vue`：DOM 层。左侧 sticky 画布，右侧文字条目；滚动进度 → 相机进度；视口中段的条目 → 3D 高亮。
+- `buildNodes.js`：纯函数，把 `timeline + span` 映射成节点（`startZ / endZ / dir / height / side / period`）与年份刻度。没有任何 Three 依赖，可以单独单测。
+- `Timeline3D.js`：只画轨道、门架、时长线、扫描线，**不渲染 3D 文字**。
+- `TimelineStage.vue`：DOM 层。左侧 sticky 画布，右侧文字条目；视口中段的条目 → 镜头对准对应站牌。
+
+**运镜**：
+
+- 详情页由 `setActive(id)` 驱动：条目进入视口中段时，镜头滑到该站牌并停住（`focus` 向目标值 lerp，收敛即停帧）。这一节内容短，如果按滚动进度连续飞行，一屏就会把整条轴掠过，什么都看不清。
+- 首屏的入场推进仍走 `setProgress(0~1)`，与「只做一次镜头推进」的约定一致。
 
 **关键实现**：
 
 | 问题 | 做法 |
 | --- | --- |
-| 滚动驱动 | `useScrollProgress` 用 rAF 合并 scroll 事件，输出 0~1；相机 `focus` 向目标值 lerp，收敛即停帧 |
-| 文字清晰 | 年份标签由世界坐标 `project()` 到画布坐标，再由 HTML 绝对定位渲染；带取整比对，避免亚像素变化每帧推给 Vue |
-| 深度可读 | `THREE.Fog` 把远端节点淡进背景，替代硬切换消失 |
-| 性能 | 透视相机固定角度（不提供旋转 / 缩放 / 拖拽）、单位几何体 + `scale` 表达不同高度、`DPR ≤ 2`、空闲不跑帧 |
+| 镜头移动 | `setActive` 只改目标焦点，`loop` 里 lerp 到目标后停帧；首帧用 `setActive(id, true)` 直接落位 |
+| 文字清晰 | 年份与站牌标签由世界坐标 `project()` 到画布坐标，再由 HTML 绝对定位渲染；带取整比对，避免亚像素变化每帧推给 Vue |
+| 标签不打架 | 站牌左右交替挂载，并按投影位置统一定在门架外侧，避免沿视线叠成一团 |
+| 站台牌实体 | HTML 文字叠在 three 背板上：`PLATE_WIDTH / PLATE_HEIGHT` 与 CSS 的固定尺寸一一对应，背板按该深度反推世界尺寸并 billboard 到相机平面；吊臂从横梁端点拉到牌子底边，两端各有一颗螺栓 |
+| 时长与编号 | `buildNodes.js` 用 `formatDuration` 算出「X 年 Y 个月」，编号按时间正序补零，和右侧列表共用同一份数据 |
+| 年份刻度尺 | 尺身是一条细轨，刻度做成**竖直短柱**（这个俯视角下平铺刻度几乎只剩一条线），逢五年加高；当前年份换成朱砂并放大 1.7 倍；年份文字按屏幕纵向间距去重，每 16px 最多一条，避免远端挤成一坨 |
+| 终点标记 | `buildNodes` 输出 `endZ` 与 `endLabel`，轨道、枕木、刻度尺都铺到 `endZ` 为止；虚线与车挡用 `fog: false` 保证在远端仍可读，NOW 文字的透明度下限 0.85、缩放下限 0.72 |
+| 后期 | `EffectComposer`：RenderPass → `UnrealBloomPass`（阈值 0.9 / 强度 0.16，只让朱砂与扫描线溢光）→ `OutputPass` 统一色调映射与色彩空间；渐晕与颗粒用 CSS 叠在画布之上，省一次全屏 pass |
+| 动效 | 到站用 `focusTo` 的 480ms `easeInOutCubic` 补间，首屏入场仍走跟随式插值；当前站的自发光由 `updateEmissive` 缓动上灯；`prefers-reduced-motion` 下补间与上灯全部直接落位 |
+| 材质与光 | `MeshStandardMaterial` + 一张 canvas 渐变环境贴图（`PMREMGenerator`）给金属提供反射；半球光打底、一盏方向光负责轮廓，`ACESFilmic` 压高光 |
+| 几何细节 | 钢轨拆成轨底 / 轨腰 / 轨头三段，枕木有厚度，扣件螺栓用 `InstancedMesh`；门架立柱是圆柱，带柱脚底板与节点板 |
+| 阴影 | 只用一盏方向光投影（`PCFShadowMap` + `shadow.radius`，1024），配合 `ShadowMaterial` 接影地面，背景仍然透出 CSS 面板渐变；主光跟随焦点移动 |
+| 已走过的站 | `syncTraveler` 按「焦点 - 站点」计算淡出，2.6 个世界单位内退场，避免近景出现一个巨大的空门架；标签同步隐藏 |
+| 深度可读 | `THREE.Fog` 把远端淡进背景；远处标签同时降低不透明度与字号 |
+| 滚动节奏 | 条目 `min-height: 46vh`、舞台 `max-height: 620px`，保证 sticky 覆盖足够长的阅读区间 |
+| sticky 失效 | 页面根节点的 `overflow-x: hidden` 会把 `overflow-y` 算成 `auto`，`.resume-page` 自己变成滚动容器；改用 `overflow-x: clip`，并给左列 `align-self: stretch` |
+| 性能 | 透视相机固定角度（不提供旋转 / 缩放 / 拖拽）、枕木与螺栓用实例化网格、`DPR ≤ 2`、空闲不跑帧（后期也只在有变化时渲染）；后期初始化失败时自动退回直出 |
 | 打印 | 监听 `beforeprint / afterprint` 暂停与恢复渲染 |
-| 降级 | 无 WebGL / 窄屏 / `prefers-reduced-motion` → 隐藏画布，切到 CSS 轴线 + 年份列表 |
+| 降级 | 无 WebGL / 宽度 ≤ 960（单列布局）/ `prefers-reduced-motion` → 隐藏画布，切到 CSS 轴线 + 隔年标注的年份列表 |
 
-**可调参数**（都在 `Timeline3D.js` 顶部）：`FOG_NEAR / FOG_FAR` 控制能看多远，`CAM_BACK / CAM_HEIGHT / CAM_SIDE / LOOK_AHEAD` 控制机位与视角，`SPAN_Z / SPAN_PAD`（在 `buildNodes.js`）控制整条轴的长度与留白。
+**可调参数**（都在 `Timeline3D.js` 顶部）：`FOG_NEAR / FOG_FAR` 控制能看多远，`CAM_BACK / CAM_HEIGHT / CAM_SIDE / CAM_FOV` 控制机位与视角，`TRACK_HALF / TIE_GAP / GATE_HALF` 控制轨道与门架尺度，`PASSED_FADE` 控制走过站点的淡出距离，`PLATE_WIDTH / PLATE_HEIGHT` 必须与 `TimelineStage.vue` 里 `.tl__label-node` 的尺寸保持一致，`SPAN_Z / SPAN_PAD`（在 `buildNodes.js`）控制整条轴的长度与留白。
+
+**精细化设计稿**：`docs/design-timeline-stage.html`。静态稿，用真实投影参数画的，包含更远的机位、更稀的枕木、带编号与引线的站台牌、年份刻度尺、NOW 端点与 HUD 规格；确认后再落到上面的实现。
 
 ### 4.3 项目卡片（ProjectDeck）
 
@@ -232,7 +263,7 @@ npm run dev            # 本地起服务
 
 ## 8. 已知限制与后续可做
 
-- **3D 实景未做自动化验证**：无头浏览器没有 WebGL，只验证了降级路径。机位、雾距、节点密度需要在有 GPU 的浏览器里目视确认，参数集中在 `Timeline3D.js` 顶部。
+- **3D 场景没有自动化断言**：机位、雾距、节点密度靠目视核对（可用无头 Edge + SwiftShader 截图跑一遍），参数集中在 `Timeline3D.js` 顶部。
 - **两份模板的漂移风险**：目前靠「简历正文只写在 `resume.js`」约束；如果要更硬，可以加一条 vitest 断言，校验 `timeline` 每条在这两个视图中都被渲染。
 - **未做**：主题切换（刻意不做，只用一套墨黑 + 朱砂）、多语言、PDF 服务端生成（当前只走浏览器打印管线）。
 - 若后续要出「一键下载 PDF」而非调起打印对话框，需要引入无头浏览器渲染，属于另一套链路。

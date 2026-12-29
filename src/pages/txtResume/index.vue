@@ -59,7 +59,9 @@
 <style scoped lang="scss">
   .resume-page {
     width: 100%;
-    overflow-x: hidden;
+    // 用 clip 而不是 hidden：hidden 会把 overflow-y 算成 auto，页面自己变成滚动容器，
+    // 内层的 sticky（章节导航、时间轴舞台）就会全部失效
+    overflow-x: clip;
   }
 
   .page-foot {
