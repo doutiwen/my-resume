@@ -11,38 +11,13 @@
     <div class="tl__grid">
       <div class="tl__stage-col">
         <div ref="stageRef" class="tl__stage">
-          <div class="tl__canvas" aria-hidden="true"></div>
-
-          <!-- 渐晕与颗粒用 CSS 叠，省一次全屏后期 pass -->
-          <div v-if="webglOk" class="tl__grade" aria-hidden="true"></div>
+          <div ref="canvasHostRef" class="tl__canvas" aria-hidden="true"></div>
 
           <!-- 当前时间读数：与左侧站牌同步 -->
           <div v-if="webglOk" class="tl__hud" aria-hidden="true">
             <span class="tl__hud-kicker">TIME AXIS</span>
             <strong class="tl__hud-year">{{ activeYear }}</strong>
             <span class="tl__hud-step">{{ activeIndex }} / {{ workItems.length }} 段</span>
-          </div>
-
-          <!-- 年份与站牌标签的坐标由 3D 相机投影得到，文字仍走 HTML -->
-          <div class="tl__labels" aria-hidden="true">
-            <template v-for="label in labels" :key="label.key">
-              <span v-if="label.kind === 'year'" class="tl__label-year" :class="{ 'is-active': label.active }" :style="labelStyle(label)">
-                {{ label.text }}
-              </span>
-              <span v-else-if="label.kind === 'now'" class="tl__label-now" :style="labelStyle(label)">
-                <b>{{ label.text }}</b><i>{{ label.sub }}</i>
-              </span>
-              <span
-                v-else
-                class="tl__label-node"
-                :class="[label.side >= 0 ? 'is-right' : 'is-left', { 'is-active': label.active }]"
-                :style="labelStyle(label)"
-              >
-                <span class="tl__label-head"><em>{{ label.order }}</em>{{ label.text }}</span>
-                <strong class="tl__label-title">{{ label.sub }}</strong>
-                <span class="tl__label-meta">{{ label.duration }}</span>
-              </span>
-            </template>
           </div>
 
           <!-- WebGL 不可用 / 窄屏时的 2D 轴线，信息不丢 -->
@@ -88,17 +63,17 @@
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import SectionHeading from './SectionHeading.vue';
   import { reveal } from '../directives/reveal';
-  import { Timeline3D } from '../three/Timeline3D';
+  import { TimelineScene } from '../three/TimelineScene';
   import { timelineSpan, workTimeline, formatPeriod } from '../data/resume';
   import { prefersReducedMotion } from '../composables/useReducedMotion';
 
   const sectionRef = ref(null);
   const stageRef = ref(null);
+  const canvasHostRef = ref(null);
   const entriesRef = ref(null);
 
   const vReveal = reveal;
 
-  const labels = ref([]);
   const activeId = ref(workTimeline[workTimeline.length - 1]?.id ?? '');
   const webglOk = ref(true);
 
@@ -129,43 +104,6 @@
   let scene = null;
   let activeObserver = null;
 
-  const readPalette = () => {
-    const styles = getComputedStyle(sectionRef.value);
-    const pick = (name) => styles.getPropertyValue(name).trim();
-    return {
-      bg: pick('--rp-bg'),
-      text3: pick('--rp-text-3'),
-      accent: pick('--rp-accent'),
-    };
-  };
-
-  // 标签样式：位置来自投影，锚点与缩放按「年份 / 右侧站牌 / 左侧站牌」分别对齐
-  const labelStyle = (label) => {
-    const style = {
-      left: `${label.x}px`,
-      top: `${label.y}px`,
-      opacity: label.opacity,
-    };
-    if (label.kind === 'year') {
-      // 刻度文字从锚点向右展开，排在刻度外端
-      style.transform = `translate(0, -50%) scale(${label.scale})`;
-      style.transformOrigin = '0% 50%';
-    } else if (label.kind === 'now') {
-      // 终点标记排在虚线顶端右侧
-      style.transform = `translate(0, -50%) scale(${label.scale})`;
-      style.transformOrigin = '0% 50%';
-    } else if (label.side >= 0) {
-      // 右侧站牌：底边贴住横梁端点，向上展开
-      style.transform = `translate(0, -100%) scale(${label.scale})`;
-      style.transformOrigin = '0% 100%';
-    } else {
-      // 左侧站牌：底边贴住横梁端点，向左展开
-      style.transform = `translate(-100%, -100%) scale(${label.scale})`;
-      style.transformOrigin = '100% 100%';
-    }
-    return style;
-  };
-
   const observeEntries = () => {
     const list = entriesRef.value;
     if (!list) return;
@@ -175,7 +113,8 @@
           if (!entry.isIntersecting) return;
           const id = entry.target.dataset.id;
           activeId.value = id;
-          scene?.setActive(id);
+          // 滚动到哪一段，镜头就沿轨飞到哪一座站台
+          scene?.focusStation(id);
         });
       },
       { rootMargin: '-42% 0px -48% 0px', threshold: 0 },
@@ -183,8 +122,8 @@
     Array.from(list.children).forEach((el) => activeObserver.observe(el));
   };
 
-  const onBeforePrint = () => scene?.pause();
-  const onAfterPrint = () => scene?.resume();
+  const onBeforePrint = () => scene?.stop();
+  const onAfterPrint = () => scene?.start();
 
   onMounted(async () => {
     observeEntries();
@@ -199,17 +138,10 @@
 
     await nextTick();
     try {
-      scene = new Timeline3D(stageRef.value, {
-        // 这一节只讲工作经历，场景里也只放工作条目，避免无关柱体干扰阅读
-        timeline: workTimeline,
-        span: timelineSpan,
-        palette: readPalette(),
-        onLabels: (list) => {
-          labels.value = list;
-        },
-      });
-      // 首帧直接落到当前条目，不播一段入场飞行
-      scene.setActive(activeId.value, true);
+      scene = new TimelineScene(canvasHostRef.value);
+      // 首帧直接落到当前条目（到站机位），不播一段入场飞行
+      scene.focusStation(activeId.value, { animate: false });
+      scene.start();
     } catch (error) {
       // 创建上下文失败（禁用 WebGL / 显卡黑名单）时整体退回 2D
       console.warn('[TimelineStage] 3D 场景创建失败，回退 2D 轴线', error);
@@ -253,9 +185,8 @@
     max-height: 620px;
     min-height: 380px;
     border: 1px solid var(--rp-line);
-    background:
-      radial-gradient(120% 90% at 70% 20%, rgba(228, 87, 61, 0.06), transparent 60%),
-      var(--rp-bg-soft);
+    // 场景加载前的兜底底色，与黄昏天空的暗部接近
+    background: #1d2430;
     overflow: hidden;
   }
 
@@ -270,145 +201,7 @@
     }
   }
 
-  .tl__labels {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-  }
-
-  // 渐晕 + 颗粒：把视线收回画面中央，压掉三维渲染的塑料感
-  .tl__grade {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background: radial-gradient(115% 85% at 52% 44%, transparent 50%, rgba(6, 6, 8, 0.52) 100%);
-
-    &::after {
-      content: '';
-      position: absolute;
-      inset: -15%;
-      opacity: 0.055;
-      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
-      background-size: 140px 140px;
-    }
-  }
-
-  // 年份刻度：尺身外侧的小号刻度文字，当前年份换成朱砂
-  .tl__label-year {
-    position: absolute;
-    font-family: var(--rp-font-mono);
-    font-size: 9px;
-    letter-spacing: 0.1em;
-    white-space: nowrap;
-    color: var(--rp-text-3);
-    font-variant-numeric: tabular-nums;
-
-    &.is-active {
-      color: var(--rp-accent);
-    }
-  }
-
-  // 终点标记：NOW + 数据更新时间
-  .tl__label-now {
-    position: absolute;
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-family: var(--rp-font-mono);
-    font-size: 9.5px;
-    white-space: nowrap;
-    color: var(--rp-accent);
-    font-variant-numeric: tabular-nums;
-
-    b {
-      font-weight: 500;
-      letter-spacing: 0.18em;
-    }
-
-    i {
-      font-style: normal;
-      letter-spacing: 0.06em;
-      color: var(--rp-text-3);
-    }
-  }
-
-  // 站台牌：编号 + 时间段 / 职位 / 在岗时长
-  // 尺寸必须与 Timeline3D.js 的 PLATE_WIDTH / PLATE_HEIGHT 一致，
-  // 3D 背板就是按这两个值反推世界尺寸的，改了这里也要改那边。
-  .tl__label-node {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 1px;
-    width: 176px;
-    height: 64px;
-    padding: 0 9px;
-    box-sizing: border-box;
-    white-space: nowrap;
-    background: rgba(11, 11, 13, 0.62);
-    border-left: 2px solid var(--rp-line-2);
-    pointer-events: none;
-
-    // 左侧站牌贴右边框，文字右对齐
-    &.is-left {
-      align-items: flex-end;
-      text-align: right;
-    }
-
-    &.is-active {
-      border-left-color: var(--rp-accent);
-    }
-  }
-
-  .tl__label-head {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
-    font-family: var(--rp-font-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.05em;
-    color: var(--rp-text-3);
-    font-variant-numeric: tabular-nums;
-
-    em {
-      font-style: normal;
-      letter-spacing: 0.1em;
-      color: var(--rp-text-3);
-    }
-  }
-
-  .tl__label-title {
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.45;
-    color: var(--rp-text-2);
-  }
-
-  .tl__label-meta {
-    font-family: var(--rp-font-mono);
-    font-size: 9px;
-    letter-spacing: 0.04em;
-    color: var(--rp-text-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .tl__label-node.is-active {
-    .tl__label-head,
-    .tl__label-head em {
-      color: var(--rp-accent);
-    }
-
-    .tl__label-title {
-      color: var(--rp-text);
-    }
-
-    .tl__label-meta {
-      color: var(--rp-text-2);
-    }
-  }
-
-  // 当前时间读数：让「镜头停在哪一年」有数字可对
+  // 当前时间读数：叠在 3D 画面上，加半透明底保证亮场景下可读
   .tl__hud {
     position: absolute;
     left: var(--rp-4);
@@ -416,6 +209,9 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    padding: 8px 12px;
+    background: rgba(11, 11, 13, 0.55);
+    border-left: 2px solid var(--rp-accent);
     pointer-events: none;
   }
 
@@ -423,7 +219,7 @@
     font-family: var(--rp-font-mono);
     font-size: 9px;
     letter-spacing: 0.2em;
-    color: var(--rp-text-3);
+    color: var(--rp-text-2);
   }
 
   .tl__hud-year {
@@ -432,13 +228,14 @@
     font-weight: 600;
     line-height: 1;
     letter-spacing: 0.02em;
+    color: var(--rp-text);
   }
 
   .tl__hud-step {
     font-family: var(--rp-font-mono);
     font-size: 10px;
     letter-spacing: 0.08em;
-    color: var(--rp-text-3);
+    color: var(--rp-text-2);
   }
 
   .tl__fallback {
@@ -485,10 +282,12 @@
     position: absolute;
     left: var(--rp-4);
     bottom: var(--rp-3);
+    padding: 3px 8px;
+    background: rgba(11, 11, 13, 0.45);
     font-family: var(--rp-font-mono);
     font-size: 10px;
     letter-spacing: 0.08em;
-    color: var(--rp-text-3);
+    color: var(--rp-text-2);
   }
 
   .tl__entries {
