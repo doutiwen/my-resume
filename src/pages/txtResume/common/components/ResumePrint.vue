@@ -2,20 +2,17 @@
   <div class="paper">
     <!-- 纸面头部：沿用原模板的结构，只把渐变换成纯色块，保证不打印背景时仍然可读 -->
     <header class="paper__head">
-      <img class="paper__avatar" :src="resume.basic.avatar" :alt="resume.basic.name" />
+      <img
+        v-if="resume.basic.avatar"
+        class="paper__avatar"
+        :src="resume.basic.avatar"
+        :alt="resume.basic.name"
+      />
       <div class="paper__id">
         <h1 class="paper__name">{{ resume.basic.name }}</h1>
         <p class="paper__title">{{ resume.basic.title }}</p>
         <p class="paper__summary">{{ resume.basic.tagline }}</p>
       </div>
-      <ul class="paper__contacts">
-        <li>{{ resume.basic.location }}</li>
-        <li>{{ resume.basic.phone }}</li>
-        <li>{{ resume.basic.email }}</li>
-        <li v-for="link in resume.basic.links" :key="link.label">
-          <a :href="link.url">{{ link.label }}</a>
-        </li>
-      </ul>
     </header>
 
     <div class="paper__body">
@@ -38,7 +35,9 @@
             <ul class="paper__skills">
               <li v-for="item in group.items" :key="item.name">
                 <span class="paper__skill-name">{{ item.name }}</span>
-                <span class="paper__skill-level">{{ item.level }} · {{ item.years }} 年</span>
+                <span v-if="skillLevelText(item)" class="paper__skill-level">
+                  {{ skillLevelText(item) }}
+                </span>
               </li>
             </ul>
           </div>
@@ -83,11 +82,11 @@
                 <span class="paper__period">{{ item.start }} — {{ item.end }}</span>
               </div>
               <p class="paper__job-org">{{ item.org }} · {{ item.role }}</p>
-              <p class="paper__problem">{{ item.problem }}</p>
-              <ul class="paper__bullets">
+              <p v-if="item.problem" class="paper__problem">{{ item.problem }}</p>
+              <ul v-if="item.results?.length" class="paper__bullets">
                 <li v-for="result in item.results" :key="result">{{ result }}</li>
               </ul>
-              <ul class="paper__stack">
+              <ul v-if="item.stack?.length" class="paper__stack">
                 <li v-for="tech in item.stack" :key="tech">{{ tech }}</li>
               </ul>
             </article>
@@ -102,7 +101,9 @@
               <span class="paper__period">{{ item.start }} — {{ item.end }}</span>
             </div>
             <p class="paper__job-org">{{ item.title }}</p>
-            <p class="paper__problem">{{ item.bullets[0].text }}</p>
+            <p v-if="item.bullets?.[0]?.text" class="paper__problem">
+              {{ item.bullets[0].text }}
+            </p>
           </article>
         </section>
       </main>
@@ -119,13 +120,16 @@
    * 2. 不使用 Element Plus，时间线的竖线与圆点由伪元素绘制，翻页时可控制；
    * 3. 渐变换成纯色块，去掉阴影，技能百分比换成文字等级。
    */
-  import { resume, workTimeline, timelineDesc } from '../data/resume';
+  import { resume } from '../data/resume';
 
-  const workItems = [...workTimeline].reverse();
+  const workItems = [...resume.derived.workTimeline].reverse();
 
-  const projectItems = timelineDesc.filter((item) => item.type === 'project');
+  const projectItems = resume.derived.timelineDesc.filter((item) => item.type === 'project');
 
-  const eduItems = timelineDesc.filter((item) => item.type === 'edu');
+  const eduItems = resume.derived.timelineDesc.filter((item) => item.type === 'edu');
+
+  const skillLevelText = (item) =>
+    [item.level, item.years !== null ? `${item.years} 年` : ''].filter(Boolean).join(' · ');
 </script>
 
 <style scoped lang="scss">
@@ -190,21 +194,6 @@
     margin-top: 1.5mm;
     font-size: 8.5pt;
     opacity: 0.82;
-  }
-
-  .paper__contacts {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    gap: 1mm;
-    font-size: 8pt;
-    text-align: right;
-    opacity: 0.92;
-
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
   }
 
   /* ---------- 双栏主体 ---------- */
@@ -384,19 +373,12 @@
     color: #4a5060;
   }
 
-  /* 打印时把链接地址补在文字后面，纸上也能看到来源 */
   @media print {
     .paper {
       width: auto;
       min-height: 0;
       margin: 0;
       padding: 0;
-    }
-
-    .paper__contacts a::after {
-      content: ' (' attr(href) ')';
-      font-size: 6.5pt;
-      word-break: break-all;
     }
   }
 </style>

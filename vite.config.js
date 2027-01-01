@@ -8,6 +8,7 @@ import vueJsx from '@vitejs/plugin-vue-jsx';
 import VueSetupExtend from 'vite-plugin-vue-setup-extend';
 import compressPlugin from 'vite-plugin-compression';
 import Pages from 'vite-plugin-pages';
+import resumeWorld from './scripts/vite-resume-world.js';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
@@ -65,12 +66,14 @@ export default defineConfig(({ command, mode }) => {
         // lowCode 下的内核/编辑器/组件不属于页面，排除后避免大量无效路由进入构建
         exclude: [
           '**/common/**',
+          '**/*.config.*',
           '**/lowCode/core/**',
           '**/lowCode/editor/**',
           '**/lowCode/widgets/**',
         ],
         extensions: ['vue', 'js', 'jsx', 'tsx'],
       }),
+      resumeWorld(),
     ].filter((i) => !!i),
     resolve: {
       alias: {

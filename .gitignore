@@ -13,6 +13,8 @@ dist
 public/cesium
 # unplugin-auto-import 自动生成的 eslint 全局变量声明（eslintrc.enabled: true）
 .eslintrc-auto-import.json
+# 简历页构建期静态生成产物（由 scripts/vite-resume-world.js 生成）
+src/generated/txtResume
 # 旧版低代码引擎归档（不参与构建）
 tmp-lowcode-archive
 dist-ssr

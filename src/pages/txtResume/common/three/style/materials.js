@@ -11,7 +11,7 @@ export { tickWind };
  * 1. 形体用 MeshToonMaterial：漫反射被压缩成 N 阶色块，这是「卡通」的来源；
  * 2. 金属单独用 MeshStandardMaterial：保留真实高光与 IBL 反射，这是「高拟真光影」的来源；
  * 3. 轮廓不靠描边，靠一段注入的暖色 rim（菲涅尔边缘光）；
- * 4. 所有注入的 uniform 都是共享对象，整场改一次即可（色阶步数 / 边缘光开关 / 风向时间）。
+ * 4. 所有注入的 uniform 都是共享对象。
  *
  * 注意：注入点用的是 three 内置 chunk（emissivemap_fragment / begin_vertex），
  * 只依赖 vNormal、vViewPosition、normal、totalEmissiveRadiance 这些稳定变量，
@@ -24,13 +24,10 @@ const rimState = {
   power: { value: 2.2 },
   strength: { value: 0.75 },
   sunDirView: { value: new THREE.Vector3(0, 1, 0) },
-  enabled: { value: 1 },
 };
 
-// 色阶贴图按步数缓存，切换步数时不重新生成纹理
+// 色阶贴图按步数缓存
 const gradientCache = new Map();
-// 所有 toon 材质，切换色阶步数时统一换图
-const toonMaterials = [];
 
 /**
  * 生成 N 阶色阶贴图
@@ -61,7 +58,6 @@ uniform vec3 uRimColor;
 uniform float uRimPower;
 uniform float uRimStrength;
 uniform vec3 uRimSunDir;
-uniform float uRimEnabled;
 `;
 
 // 把边缘光注入到材质的发光项：不改动漫反射/高光，只叠一层轮廓
@@ -70,7 +66,6 @@ function injectRim(shader) {
   shader.uniforms.uRimPower = rimState.power;
   shader.uniforms.uRimStrength = rimState.strength;
   shader.uniforms.uRimSunDir = rimState.sunDirView;
-  shader.uniforms.uRimEnabled = rimState.enabled;
 
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>\n${RIM_PARS}`)
@@ -82,7 +77,7 @@ function injectRim(shader) {
         // 只在朝向太阳的一侧加强，避免整圈发亮像塑料
         float rimSunSide = clamp( dot( normal, uRimSunDir ), 0.0, 1.0 );
         totalEmissiveRadiance += uRimColor * pow( rimFresnel, uRimPower ) * uRimStrength
-          * mix( 0.28, 1.0, rimSunSide ) * uRimEnabled;
+          * mix( 0.28, 1.0, rimSunSide );
       `,
     );
 }
@@ -96,7 +91,6 @@ export function makeToon(color, options = {}) {
     ...rest,
   });
   material.onBeforeCompile = injectRim;
-  toonMaterials.push(material);
   return material;
 }
 
@@ -141,7 +135,6 @@ export function makeSwayingToon(color, wind) {
     injectWind(shader, wind);
   };
 
-  toonMaterials.push(material);
   return material;
 }
 
@@ -167,19 +160,4 @@ export function syncSunDirection(camera, sunDirWorld) {
     .normalize();
 }
 
-export function setRimEnabled(enabled) {
-  rimState.enabled.value = enabled ? 1 : 0;
-}
 
-export function setRimStrength(strength) {
-  rimState.strength.value = strength;
-}
-
-// 切换色阶步数：只换贴图引用，不重建材质
-export function setGradientSteps(steps) {
-  const map = createGradientMap(steps);
-  toonMaterials.forEach((material) => {
-    material.gradientMap = map;
-    material.needsUpdate = true;
-  });
-}

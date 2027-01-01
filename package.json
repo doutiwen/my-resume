@@ -28,6 +28,7 @@
     "vue-router": "^4.0.12"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@turf/rewind": "^7.3.5",
     "@vitejs/plugin-vue": "^6.0.3",
     "@vitejs/plugin-vue-jsx": "^5.1.2",

@@ -8,32 +8,42 @@ import {
   makeGrass,
   makeSwayingToon,
   syncSunDirection,
-  setRimEnabled,
-  setGradientSteps,
   tickWind,
 } from './style/materials';
 import { sampleWindGust, windUniforms } from './style/wind';
 import { createSky } from './style/sky';
 import { createPostChain } from './style/post';
+import { createStationBoard } from './boards/StationBoard';
+import { createBoardMesh, loadBoardTextures } from './boards/bakedBoards';
+import { addExhibitStructure } from './world/exhibitStructure';
 import {
-  createStationBoard,
-  computeTexelsPerUnit,
-  createLabelAtlas,
-  createMiniLabel,
-} from './text/StationBoard';
-import { timelineAsc, timelineSpan, periodNumber } from '../data/resume';
+  BOARD_SIZES,
+  CAPABILITY_PANEL_LAYOUT,
+  ZONE_BOARD_CENTER_Y,
+  getStationStyle,
+} from '../pipeline/boardSpecs';
 import { prefersReducedMotion } from '../composables/useReducedMotion';
+import {
+  createBroadleafCrownGeometry,
+  createBroadleafTrunkGeometry,
+  createConiferCrownGeometry,
+  createConiferTrunkGeometry,
+  createGrassTuft,
+  createLeafGeometry,
+  createShrubGeometry,
+} from '../vegetation/foliageGeometry';
+import { noise2, toFaceted } from '../utils/geometry';
+import { ACTION } from '../contracts/interactionActions';
+import { BOARD_KEY } from '../contracts/boardKeys';
 
 /**
- * 时间线 3D 场景（正式页使用）
+ * 简历 3D 世界场景
  *
- * 架构：
- * 1. 轨道：CatmullRom 曲线 + 石砌路基 + 木枕铜轨 + 石墩，Z 轴即时间；
- * 2. 站台：timelineAsc 每段经历一座站台（悬臂门架 + 站台板 + 铜边信息牌）；
- *    文字层单实例跟当前站，非当前站用共享图集的小标签；
- * 3. 环境：程序化天空与 PMREM、低模地形与山脊、实例化植被（顶点风摆）、飘叶与尘埃；
- * 4. 机位：总览 / 到站 / 沿轨飞行三态，由 focusStation / setCameraMode 驱动；
- * 5. 风格层：色板、材质（toon 色阶 + rim）、天空、后期、风场全部收在 style/ 下。
+ * 1. 轨道与地形：CatmullRom 曲线（Z 轴即时间）+ 路基 / 铜轨 / 石墩 + 程序化天空、低模地形、植被与风场；
+ * 2. 主线站点：每段经历一座站台，牌面文字来自构建期预烘焙贴图（work / project / edu 各自版式与尺寸）；
+ * 3. 功能区：入口广场、能力换乘厅（双面板 + 证据分页）、技能机务段、终点站与取票机；
+ * 4. 交互：总览 / 到站 / 沿轨飞行三机位；射线拾取处理站点聚焦、项目链接、取票打印与能力切换；
+ * 5. 数据：只消费 Vite 插件生成的虚拟模块与预烘焙贴图，运行时不做文字排版。
  *
  * 调参区集中在文件顶部：改机位、加宽量、草量、光照强度都不用进实现细节。
  */
@@ -67,8 +77,8 @@ const TRACK_POINTS = [
   [15, 2.4, 6.2],
 ];
 
-const STATION_MARGIN = 0.05; // 首尾留白（曲线参数）
-const STATION_MIN_GAP = 0.08; // 相邻站台最小间距：再近两座门架就会叠在一起
+const BASE_STATION_COUNT = 8; // 基础曲线按 8 站设计
+const TRACK_EXTEND_PER_STATION = 3.2; // 超过基础站数时，两端各延长半个需求量
 const DECK_HALF = 0.95; // 路基半宽
 const STATION_WIDEN = 1.3; // 站台处的局部加宽量
 const DECK_THICKNESS = 0.42;
@@ -91,107 +101,29 @@ function createRandom(seed) {
   };
 }
 
-/**
- * 一簇草：5 片草叶绕中心散开，比单三角形更像草，实例化后仍然很便宜
- */
-function createGrassTuft() {
-  const positions = [];
-  const bladeCount = 5;
-
-  for (let i = 0; i < bladeCount; i += 1) {
-    const angle = (i / bladeCount) * Math.PI * 2;
-    const radius = 0.03 + (i % 2) * 0.045;
-    const offsetX = Math.cos(angle) * radius;
-    const offsetZ = Math.sin(angle) * radius;
-    const height = 0.26 + (i % 3) * 0.08;
-    const width = 0.034;
-    // 叶尖向外侧倒一点，避免整簇像一根钉
-    const lean = offsetX * 0.9;
-    const leanZ = offsetZ * 0.9;
-
-    positions.push(
-      offsetX - width, 0, offsetZ,
-      offsetX + width, 0, offsetZ,
-      offsetX + lean, height, offsetZ + leanZ,
-    );
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-/**
- * 单片飘叶几何：沿 X 展开的折面双翼，中脉略低、两翼略高，
- * 几何中心在原点，翻滚时明暗会跟着变；双面材质保证背面可见。
- */
-function createLeafGeometry() {
-  // 叶片做得比写实略大（约 0.3m），否则远景里只剩几像素细线，看不出是落叶
-  const L = 0.36;
-  const W = 0.2;
-  const A = [0, 0, 0];
-  const B = [L, 0, 0];
-  const C = [L * 0.45, -0.015, 0];
-  const left = [L * 0.45, 0.01, -W / 2];
-  const right = [L * 0.45, 0.01, W / 2];
-  const triangles = [A, left, C, left, B, C, A, C, right, C, B, right];
-
-  const positions = [];
-  triangles.forEach((point) => positions.push(point[0] - L / 2, point[1] + 0.01, point[2]));
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-/**
- * 值噪声：低模地形需要一点无规律的起伏，纯正弦会显得像波浪布
- */
-function hash2(x, y) {
-  const value = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
-  return value - Math.floor(value);
-}
-
-function noise2(x, y) {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const a = hash2(ix, iy);
-  const b = hash2(ix + 1, iy);
-  const c = hash2(ix, iy + 1);
-  const d = hash2(ix + 1, iy + 1);
-  return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
-}
-
-/**
- * 转成「硬边」几何：MeshToonMaterial 不支持 flatShading，
- * 想要低模的块面感只能拆成非索引几何再按面重算法线。
- */
-function toFaceted(geometry) {
-  const flat = geometry.index ? geometry.toNonIndexed() : geometry.clone();
-  flat.computeVertexNormals();
-  geometry.dispose();
-  return flat;
-}
-
 export class TimelineScene {
   constructor(container, options = {}) {
     this.container = container;
-    this.onStats = options.onStats || null;
+    this.onPick = options.onPick || null;
+    this.resume = options.resume;
+    this.world = options.world;
+    if (!this.resume || !this.world) {
+      throw new Error('[TimelineScene] 缺少归一化简历或世界布局清单');
+    }
+    this.timelineAsc = this.resume.timeline;
+    this.pickables = [];
+    this.zoneTextures = [];
+    this.zones = {};
     this.reduced = prefersReducedMotion();
     this.random = createRandom(20261230);
     // 不用 THREE.Clock：r184 已标记弃用，自己记时间戳即可
     this.lastTime = 0;
     this.elapsed = 0;
     this.rafId = 0;
-    this.fps = 0;
-    this.fpsTimer = 0;
-    this.fpsFrames = 0;
     this.disposed = false;
+    this.bakedTextures = loadBoardTextures(this.world, () => {
+      if (!this.disposed) this.render();
+    });
 
     this.width = Math.max(1, container.clientWidth);
     this.height = Math.max(1, container.clientHeight);
@@ -204,6 +136,10 @@ export class TimelineScene {
     this.initCurve();
     this.buildViaduct();
     this.buildStations();
+    this.buildEntryZone();
+    this.buildTerminalZone();
+    this.buildCapabilityZone();
+    this.buildSkillsZone();
     this.buildTerrain();
     this.buildHills();
     this.buildFoliage();
@@ -211,12 +147,14 @@ export class TimelineScene {
     this.buildDust();
     this.buildLeaves();
     this.initPost();
+    this.setupPicking();
 
-    // 初始停在总览机位，文字层先挂到当前在职那一站
+    // 初始停在总览机位，文字层先挂到布局清单指定的默认站
     this.applyPose(this.overviewPose, false);
     const initial =
-      this.stations.find((station) => station.entry.id === 'work-2021') ?? this.stations[0];
-    this.focusStation(initial.entry.id, { animate: false });
+      this.stations.find((station) => station.entry.id === this.world.initialFocus) ??
+      this.stations[0];
+    if (initial) this.focusStation(initial.entry.id, { animate: false });
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -263,34 +201,34 @@ export class TimelineScene {
    * 简历里有两段经历几乎同时开始（相隔两个月），纯时间映射会让两座门架叠在一起，
    * 所以再做一次「最小间距」修正：保持时间顺序，只把挤在一起的站台往后推。
    */
+  // 站点数量超过基础设计时，把轨道沿两端切线延长，避免站台挤在一起
+  buildTrackPoints() {
+    const base = TRACK_POINTS.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+    const stationCount = this.world.timeline.stations.length;
+    if (stationCount <= BASE_STATION_COUNT) return base;
+
+    const extend = (stationCount - BASE_STATION_COUNT) * TRACK_EXTEND_PER_STATION * 0.5;
+    const backDir = base[0].clone().sub(base[1]).normalize();
+    const forwardDir = base[base.length - 1].clone().sub(base[base.length - 2]).normalize();
+    const start = base[0].clone().addScaledVector(backDir, extend);
+    const end = base[base.length - 1].clone().addScaledVector(forwardDir, extend);
+    return [start, ...base, end];
+  }
+
   initCurve() {
     const up = new THREE.Vector3(0, 1, 0);
-    this.curve = new THREE.CatmullRomCurve3(
-      TRACK_POINTS.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
-      false,
-      'catmullrom',
-      0.35,
-    );
+    this.curve = new THREE.CatmullRomCurve3(this.buildTrackPoints(), false, 'catmullrom', 0.35);
     this.curveLength = this.curve.getLength();
 
-    const span = timelineSpan;
-    const total = Math.max(0.001, span.to - span.from);
-    const layout = timelineAsc.map((entry, index) => ({
-      entry,
-      index,
-      u:
-        STATION_MARGIN +
-        ((periodNumber(entry.start) - span.from) / total) * (1 - STATION_MARGIN * 2),
-    }));
-
-    for (let i = 1; i < layout.length; i += 1) {
-      const minU = layout[i - 1].u + STATION_MIN_GAP;
-      if (layout[i].u < minU) layout[i].u = minU;
-    }
-
-    // 末端回压：最后一站不能冲出曲线尾部
-    const overflow = layout[layout.length - 1].u - (1 - STATION_MARGIN);
-    if (overflow > 0) layout.forEach((item) => (item.u -= overflow));
+    // 站点顺序与曲线位置由构建期生成的世界布局清单固定，场景不再重复计算
+    const entryById = new Map(this.timelineAsc.map((entry) => [entry.id, entry]));
+    const layout = this.world.timeline.stations
+      .map((station) => {
+        const entry = entryById.get(station.entryId);
+        if (!entry) return null;
+        return { entry, index: station.index, u: station.u };
+      })
+      .filter(Boolean);
 
     layout.forEach((item) => {
       item.point = this.curve.getPointAt(item.u);
@@ -303,11 +241,6 @@ export class TimelineScene {
     });
 
     this.stationLayout = layout;
-    this.texelsPerUnit = computeTexelsPerUnit({
-      distance: SIGN_CAMERA_DISTANCE,
-      fov: SIGN_CAMERA_FOV,
-      screenHeight: 900,
-    });
     this.overviewPose = this.computeOverviewPose();
 
     // 地形着色与高度都要用到「离轨道多远」，先采样一份备用
@@ -481,7 +414,10 @@ export class TimelineScene {
       const tangent = curve.getTangentAt(u).normalize();
       const side = new THREE.Vector3().crossVectors(tangent, up).normalize();
       const localUp = new THREE.Vector3().crossVectors(side, tangent).normalize();
-      basis.makeBasis(side, localUp, tangent);
+      // 右手系：X = 侧向（枕木长轴），Y = 轨面法向，Z = side × localUp（即 -tangent）。
+      // 之前直接用 (side, localUp, tangent) 是左手系，setFromRotationMatrix 解出的朝向会歪。
+      const forward = new THREE.Vector3().crossVectors(side, localUp).normalize();
+      basis.makeBasis(side, localUp, forward);
       quaternion.setFromRotationMatrix(basis);
       matrix.compose(point.clone().addScaledVector(localUp, 0.06), quaternion, unitScale);
       ties.setMatrixAt(i, matrix);
@@ -565,7 +501,9 @@ export class TimelineScene {
         .addScaledVector(side, -(this.halfWidthAt(u) - 0.12))
         .addScaledVector(localUp, 0.36);
 
-      basis.makeBasis(side, localUp, tangent);
+      // 与枕木相同：用右手系基底构造旋转
+      const forward = new THREE.Vector3().crossVectors(side, localUp).normalize();
+      basis.makeBasis(side, localUp, forward);
       quaternion.setFromRotationMatrix(basis);
       matrices.push(new THREE.Matrix4().compose(edge, quaternion, unitScale));
       railPoints.push(edge.clone().addScaledVector(localUp, 0.36));
@@ -592,9 +530,8 @@ export class TimelineScene {
   /**
    * 沿主线生成全部站台
    *
-   * 每站几何一致（悬臂门架 + 站台板 + 铜边信息牌），
-   * 但文字层只维护一份、挂到当前站：8 站各烘一份图集与正文纹理会白吃十几 MB 显存，
-   * 而远景本来就读不到正文。
+   * 每站几何一致（悬臂门架 + 站台板 + 铜边信息牌），并各自常驻一块构建期烘焙的完整信息牌；
+   * 镜头离开某站时，该站牌面仍保留完整内容，不会退化成序号标签。
    */
   buildStations() {
     const wood = makeToon(palette.wood);
@@ -612,7 +549,9 @@ export class TimelineScene {
       group.quaternion.setFromRotationMatrix(
         new THREE.Matrix4().makeBasis(layout.side, layout.localUp, layout.forward),
       );
+      group.userData.spotId = layout.entry.id;
       this.scene.add(group);
+      this.pickables.push(group);
 
       const add = (geometry, material, [x, y, z], options = {}) => {
         const mesh = new THREE.Mesh(geometry, material);
@@ -624,54 +563,30 @@ export class TimelineScene {
         return mesh;
       };
 
-      // 站台板：加宽加长，临轨一侧压一条深色包边，边缘再加两道端头压条
-      add(new RoundedBoxGeometry(1.72, 0.26, 3.9, 2, 0.05), plank, [1.3, 0.06, 0], {
-        receive: true,
-      });
-      add(new THREE.BoxGeometry(0.07, 0.13, 3.9), woodDark, [0.45, 0.05, 0], { cast: false });
-      [-1.95, 1.95].forEach((z) => {
-        add(new THREE.BoxGeometry(1.72, 0.06, 0.1), woodDark, [1.3, 0.06, z], { cast: false });
-      });
-
-      // 门架：石质柱脚 + 木立柱 + 铜箍 + 悬臂横梁（立柱在远侧，牌面前方无遮挡）
-      add(new RoundedBoxGeometry(0.62, 0.3, 0.62, 2, 0.05), stone, [-1.5, 0.15, 0], {
-        receive: true,
-      });
-      add(new THREE.CylinderGeometry(0.15, 0.19, 3.3, 8), woodDark, [-1.5, 1.95, 0]);
-      add(new THREE.CylinderGeometry(0.2, 0.2, 0.1, 8), copper, [-1.5, 3.5, 0], { cast: false });
-      add(new RoundedBoxGeometry(4.0, 0.26, 0.3, 2, 0.06), woodDark, [0.3, 3.2, 0]);
-      // 横梁两端铜质包头，远看能把横梁的端点交代清楚
-      [-1.64, 2.24].forEach((x) => {
-        add(new THREE.BoxGeometry(0.14, 0.3, 0.34), copper, [x, 3.2, 0], { cast: false });
-      });
-
-      // 斜撑：从立柱上段回拉到横梁，藏在牌面背后
-      const braceFrom = new THREE.Vector3(-1.5, 2.3, 0);
-      const braceTo = new THREE.Vector3(-0.5, 3.07, 0);
-      const braceDir = braceTo.clone().sub(braceFrom);
-      const brace = add(
-        new THREE.CylinderGeometry(0.055, 0.055, braceDir.length(), 6),
-        woodDark,
-        [(braceFrom.x + braceTo.x) / 2, (braceFrom.y + braceTo.y) / 2, 0],
+      // 站台板 + 门架 + 牌框：按经历类型选择牌面尺寸
+      const boardStyle = getStationStyle(layout.entry.type);
+      const boardW = boardStyle.width;
+      const boardH = boardStyle.height;
+      const boardY = boardStyle.centerY;
+      addExhibitStructure(
+        add,
+        { woodDark, plank, stone, copper, panelMaterial, glow },
+        {
+          platformLength: 3.9,
+          boardWidth: boardW,
+          boardHeight: boardH,
+          boardY,
+          beamY: 3.2,
+          beamLength: 4.0,
+          beamX: 0.3,
+          beamHeight: 0.26,
+          postTopOffset: 0.4,
+          braceFromY: 2.3,
+          braceToX: -0.5,
+          braceDrop: 0.13,
+          lanternY: 2.9,
+        },
       );
-      brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), braceDir.normalize());
-
-      // 信息牌：铜边 + 深色牌面，文字层稍后挂上来
-      add(new RoundedBoxGeometry(0.08, 0.98, 2.24, 2, 0.03), copper, [0, 2.46, 0]);
-      add(new RoundedBoxGeometry(0.12, 0.86, 2.1, 2, 0.02), panelMaterial, [0.03, 2.46, 0]);
-      // 牌顶铜压条：给牌面一个明确的收头
-      add(new THREE.BoxGeometry(0.12, 0.05, 2.3), copper, [0.01, 2.97, 0], { cast: false });
-      [-0.8, 0.8].forEach((z) => {
-        add(new THREE.CylinderGeometry(0.018, 0.018, 0.16, 6), copper, [0, 2.98, z], {
-          cast: false,
-        });
-      });
-
-      // 灯笼只挂远处立柱，避免近景挡字
-      add(new THREE.CylinderGeometry(0.13, 0.13, 0.07, 8), copper, [-1.5, 2.9, 0], {
-        cast: false,
-      });
-      add(new THREE.SphereGeometry(0.12, 10, 8), glow, [-1.5, 2.78, 0], { cast: false });
 
       // 每隔几站补一点道具，避免 8 座站台完全一个样
       if (layout.index % 3 === 0) {
@@ -688,43 +603,25 @@ export class TimelineScene {
       return { ...layout, group };
     });
 
-    // 非当前站的廉价标签：全部站共用一张只含数字的小图集
-    this.labelAtlas = createLabelAtlas(this.stations.map((station) => station.entry));
+    // 每个站台常驻自己的完整烘焙信息牌（含项目链接点击区域），切站只改运镜状态
+    const boards = this.world.assets?.boards ?? {};
     this.stations.forEach((station) => {
-      const label = createMiniLabel({
-        entry: station.entry,
-        index: station.index,
-        atlas: this.labelAtlas,
+      const board = createStationBoard({
+        textures: this.bakedTextures,
+        boards,
       });
-      label.position.set(0.1, 2.46, 0);
-      label.rotation.y = Math.PI / 2;
-      station.group.add(label);
-      station.label = label;
+      board.setData(station.entry);
+      board.group.position.set(0.1, getStationStyle(station.entry.type).centerY, 0);
+      board.group.rotation.y = Math.PI / 2;
+      station.group.add(board.group);
+      station.board = board;
     });
-
-    // 文字层：单实例，跟着当前站台走
-    this.board = createStationBoard({
-      width: 1.9,
-      height: 0.86,
-      texelsPerUnit: this.texelsPerUnit,
-    });
-    this.board.group.position.set(0.1, 2.46, 0);
-    this.board.group.rotation.y = Math.PI / 2;
   }
 
-  // 把唯一的信息牌文字层挪到指定站台，并换内容
+  // 记录当前激活站台并更新沿轨飞行所需位置
   attachBoard(index) {
     const station = this.stations[index];
     if (!station) return;
-    // 当前站显示完整信息牌，把它的廉价标签让出来；上一站的标签重新显示
-    if (this.activeIndex != null) {
-      const previous = this.stations[this.activeIndex];
-      if (previous?.label) previous.label.visible = true;
-    }
-    station.label.visible = false;
-    this.board.group.removeFromParent();
-    station.group.add(this.board.group);
-    this.board.setData(station.entry, station.index);
     this.activeIndex = index;
     this.currentStationId = station.entry.id;
     this.currentU = station.u;
@@ -755,6 +652,529 @@ export class TimelineScene {
       .addScaledVector(localUp, 2.5);
     const target = point.clone().addScaledVector(side, 0.1).addScaledVector(localUp, 2.42);
     return { position, target, fov: SIGN_CAMERA_FOV };
+  }
+
+  // ---------- 入口广场 / 终点站 ----------
+
+  frameAt(u) {
+    const up = new THREE.Vector3(0, 1, 0);
+    const point = this.curve.getPointAt(u);
+    const tangent = this.curve.getTangentAt(u).normalize();
+    const side = new THREE.Vector3().crossVectors(tangent, up).normalize();
+    const forward = new THREE.Vector3().crossVectors(side, up).normalize();
+    return { point, tangent, side, forward, localUp: up.clone() };
+  }
+
+  zoneU(id, fallback) {
+    const zone = this.world.zones?.find((item) => item.id === id);
+    return Number.isFinite(zone?.u) ? zone.u : fallback;
+  }
+
+  createZoneFrame(u) {
+    const frame = this.frameAt(u);
+    const group = new THREE.Group();
+    group.position.copy(frame.point);
+    group.quaternion.setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(frame.side, frame.localUp, frame.forward),
+    );
+    this.scene.add(group);
+    return { group, frame };
+  }
+
+  addPart(parent, geometry, material, [x, y, z], options = {}) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = options.cast !== false;
+    mesh.receiveShadow = options.receive === true;
+    if (options.rotation) mesh.rotation.set(...options.rotation);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  zoneDockPose(u, options) {
+    const {
+      sideDistance,
+      tangentOffset,
+      height,
+      targetSide,
+      targetHeight,
+      fov = SIGN_CAMERA_FOV,
+    } = options;
+    const frame = this.frameAt(u);
+    const aspect = this.camera?.aspect || 1.6;
+    const fit = THREE.MathUtils.clamp(1.3 / aspect, 1, 1.55);
+    const position = frame.point
+      .clone()
+      .addScaledVector(frame.side, sideDistance * fit)
+      .addScaledVector(frame.tangent, tangentOffset)
+      .addScaledVector(frame.localUp, height);
+    const target = frame.point
+      .clone()
+      .addScaledVector(frame.side, targetSide)
+      .addScaledVector(frame.localUp, targetHeight);
+    return { position, target, fov };
+  }
+
+  addBakedPlane(parent, key, position, rotationY = 0) {
+    const texture = this.bakedTextures.get(key);
+    const meta = this.world.assets?.boards?.[key];
+    if (!texture || !meta) return null;
+    const mesh = createBoardMesh({
+      texture,
+      width: meta.widthWorld,
+      height: meta.heightWorld,
+    });
+    if (position) mesh.position.set(...position);
+    if (rotationY) mesh.rotation.y = rotationY;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  buildEntryZone() {
+    const u = this.zoneU('entry', 0.03);
+    const { group } = this.createZoneFrame(u);
+    group.userData.spotId = 'entry';
+    this.pickables.push(group);
+
+    const woodDark = makeToon(palette.woodDark);
+    const plank = makeToon(palette.plank);
+    const stone = makeToon(palette.stoneDark);
+    const copper = makeMetal(palette.copper, { roughness: 0.44 });
+    const panelMaterial = makeToon(palette.panel);
+    const glow = makeGlow(palette.accent, 2.6);
+    const add = (geometry, material, position, options) =>
+      this.addPart(group, geometry, material, position, options);
+
+    // 站前广场平台 + 入口门架 + 主站名牌框
+    const boardY = 2.72;
+    const boardW = BOARD_SIZES.entry.width;
+    const boardH = BOARD_SIZES.entry.height;
+    addExhibitStructure(
+      add,
+      { woodDark, plank, stone, copper, panelMaterial, glow },
+      {
+        platformLength: 4.4,
+        boardWidth: boardW,
+        boardHeight: boardH,
+        boardY,
+        frameStyle: 'entry',
+        beamY: 3.66,
+        beamLength: 4.4,
+        beamX: 0.5,
+        beamHeight: 0.28,
+        postTopOffset: 0.04,
+        braceFromY: 2.35,
+        braceToX: -0.45,
+        braceDrop: 0.14,
+        lanternY: 3.05,
+      },
+    );
+
+    // 入口牌文字层来自构建期烘焙贴图，头像仍用配置里的图片资源
+    const entryGroup = new THREE.Group();
+    this.addBakedPlane(entryGroup, BOARD_KEY.entry);
+    if (this.resume.basic.avatar) {
+      const texture = new THREE.TextureLoader().load(
+        this.resume.basic.avatar,
+        () => {
+          if (!this.disposed) this.render();
+        },
+        undefined,
+        () => {},
+      );
+      texture.colorSpace = THREE.SRGBColorSpace;
+      this.zoneTextures.push(texture);
+      const width = BOARD_SIZES.entry.width;
+      const padX = 0.16;
+      const avatarRadius = 0.34;
+      const avatarCenterX = -width / 2 + padX + avatarRadius;
+      const avatarY = 0.08;
+      const photo = new THREE.Mesh(
+        new THREE.CircleGeometry(avatarRadius, 40),
+        new THREE.MeshBasicMaterial({ map: texture, transparent: true }),
+      );
+      photo.position.set(avatarCenterX, avatarY, 0.008);
+      entryGroup.add(photo);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(avatarRadius + 0.015, avatarRadius + 0.048, 48),
+        new THREE.MeshBasicMaterial({ color: '#D08040' }),
+      );
+      ring.position.set(avatarCenterX, avatarY, 0.01);
+      entryGroup.add(ring);
+    }
+    entryGroup.position.set(0.1, boardY, 0);
+    entryGroup.rotation.y = Math.PI / 2;
+    group.add(entryGroup);
+
+    // 量化指标牌：按数量自动换行排在牌面下方
+    const count = (this.resume.summary ?? []).length;
+    if (count) {
+      const cols = Math.min(count, 4);
+      const rows = Math.ceil(count / cols);
+      const scale = rows === 1 ? 1 : rows === 2 ? 0.86 : 0.68;
+      const plaqueW = BOARD_SIZES.metric.width * scale;
+      const plaqueH = BOARD_SIZES.metric.height * scale;
+      const spacingZ = plaqueW + 0.12 * scale;
+      const spacingY = plaqueH + 0.18 * scale;
+      const topRowY = 1.95 - spacingY / 2;
+      const plaqueX = 1.55;
+
+      for (let index = 0; index < count; index += 1) {
+        const row = Math.floor(index / cols);
+        const col = index % cols;
+        const rowCount = Math.min(cols, count - row * cols);
+        // 相机从局部 +x 侧看过来，屏幕左右与局部 z 相反，这里取负保证指标按数据顺序从左到右
+        const z = -(col - (rowCount - 1) / 2) * spacingZ;
+        const y = topRowY - row * spacingY;
+        const postHeight = Math.max(0.16, y - plaqueH / 2 - 0.19);
+        add(new THREE.BoxGeometry(0.07, postHeight, 0.07), woodDark, [
+          plaqueX,
+          0.19 + postHeight / 2,
+          z,
+        ]);
+        add(new RoundedBoxGeometry(0.06, plaqueH + 0.08, plaqueW + 0.08, 2, 0.025), copper, [
+          plaqueX,
+          y,
+          z,
+        ]);
+        add(new RoundedBoxGeometry(0.1, plaqueH, plaqueW, 2, 0.02), panelMaterial, [
+          plaqueX + 0.025,
+          y,
+          z,
+        ]);
+
+        const contentGroup = new THREE.Group();
+        this.addBakedPlane(contentGroup, BOARD_KEY.metric(index));
+        contentGroup.position.set(plaqueX + 0.09, y, z);
+        contentGroup.rotation.y = Math.PI / 2;
+        contentGroup.scale.set(scale, scale, 1);
+        group.add(contentGroup);
+      }
+    }
+
+    this.zones.entry = {
+      group,
+      u,
+      pose: this.zoneDockPose(u, {
+        sideDistance: 6.8,
+        tangentOffset: 1.8,
+        height: 2.85,
+        targetSide: 0.75,
+        targetHeight: 2.2,
+      }),
+    };
+  }
+
+  buildTerminalZone() {
+    const u = this.zoneU('terminal', 0.97);
+    const { group } = this.createZoneFrame(u);
+    group.userData.spotId = 'terminal';
+    this.pickables.push(group);
+
+    const woodDark = makeToon(palette.woodDark);
+    const plank = makeToon(palette.plank);
+    const stone = makeToon(palette.stoneDark);
+    const copper = makeMetal(palette.copper, { roughness: 0.44 });
+    const panelMaterial = makeToon(palette.panel);
+    const glow = makeGlow(palette.accent, 2.8);
+    const add = (geometry, material, position, options) =>
+      this.addPart(group, geometry, material, position, options);
+
+    // 终点平台 + 门架 + 铭牌框
+    const boardY = 2.58;
+    const boardW = BOARD_SIZES.terminal.width;
+    const boardH = BOARD_SIZES.terminal.height;
+    addExhibitStructure(
+      add,
+      { woodDark, plank, stone, copper, panelMaterial, glow },
+      {
+        platformLength: 3.9,
+        boardWidth: boardW,
+        boardHeight: boardH,
+        boardY,
+        frameStyle: 'terminal',
+        beamY: 3.35,
+        beamLength: 4.0,
+        beamX: 0.3,
+        beamHeight: 0.26,
+        postTopOffset: 0.25,
+        braceFromY: 2.3,
+        braceToX: -0.5,
+        braceDrop: 0.13,
+      },
+    );
+    this.addBakedPlane(group, BOARD_KEY.terminal, [0.1, boardY, 0], Math.PI / 2);
+
+    // 取票机：可点击触发打印
+    const machine = new THREE.Group();
+    machine.userData.action = ACTION.print;
+    group.add(machine);
+    const addMachine = (geometry, material, position, options) =>
+      this.addPart(machine, geometry, material, position, options);
+    const mx = 1.55;
+    // 放在牌面右前方（屏幕右侧），避免被左下角 HUD 挡住
+    const mz = -1.15;
+    addMachine(new RoundedBoxGeometry(0.5, 1.05, 0.62, 2, 0.05), woodDark, [mx, 0.715, mz], {
+      receive: true,
+    });
+    addMachine(new RoundedBoxGeometry(0.58, 0.07, 0.7, 2, 0.03), copper, [mx, 1.275, mz], {
+      cast: false,
+    });
+    addMachine(new RoundedBoxGeometry(0.04, 0.4, 0.52, 2, 0.015), panelMaterial, [
+      mx + 0.26,
+      0.93,
+      mz,
+    ], { cast: false });
+    addMachine(new THREE.BoxGeometry(0.05, 0.055, 0.34), glow, [mx + 0.27, 0.47, mz], {
+      cast: false,
+    });
+    addMachine(new THREE.BoxGeometry(0.06, 0.02, 0.36), copper, [mx + 0.26, 0.415, mz], {
+      cast: false,
+    });
+
+    this.addBakedPlane(machine, BOARD_KEY.ticket, [mx + 0.29, 0.93, mz], Math.PI / 2);
+
+    this.zones.terminal = {
+      group,
+      u,
+      pose: this.zoneDockPose(u, {
+        sideDistance: 6.6,
+        tangentOffset: 1.5,
+        height: 2.7,
+        targetSide: 0.75,
+        targetHeight: 1.8,
+      }),
+    };
+  }
+
+  // ---------- 能力换乘厅 / 技能机务段 ----------
+
+  // 功能区共用底台：站台板 + 立柱门架 + 铜边牌框；牌面贴图与点击区域由调用方挂载
+  createExhibitBase(u, spotId, { platformLength, boardWidth, boardHeight, boardY }) {
+    const { group } = this.createZoneFrame(u);
+    group.userData.spotId = spotId;
+    this.pickables.push(group);
+
+    const materials = {
+      woodDark: makeToon(palette.woodDark),
+      plank: makeToon(palette.plank),
+      stone: makeToon(palette.stoneDark),
+      copper: makeMetal(palette.copper, { roughness: 0.44 }),
+      panelMaterial: makeToon(palette.panel),
+      glow: makeGlow(palette.accent, 2.6),
+    };
+    const add = (geometry, material, position, options) =>
+      this.addPart(group, geometry, material, position, options);
+
+    addExhibitStructure(add, materials, {
+      platformLength,
+      boardWidth,
+      boardHeight,
+      boardY,
+      lanternY: boardY + 0.35,
+    });
+
+    return { group };
+  }
+
+  // 能力换乘厅：左菜单 + 右详情双面板，切能力/翻页只换贴图与点击区域
+  buildCapabilityZone() {
+    const u = this.zoneU('capability', 0.77);
+    const menuSize = BOARD_SIZES.capabilityMenu;
+    const detailSize = BOARD_SIZES.capabilityDetail;
+    const totalWidth = CAPABILITY_PANEL_LAYOUT.totalWidth;
+    const boardY = CAPABILITY_PANEL_LAYOUT.centerY;
+    const { group } = this.createExhibitBase(u, 'capability', {
+      platformLength: 4.4,
+      boardWidth: totalWidth,
+      boardHeight: menuSize.height,
+      boardY,
+    });
+
+    const menuGroup = new THREE.Group();
+    const detailGroup = new THREE.Group();
+    menuGroup.position.set(0.1, boardY, CAPABILITY_PANEL_LAYOUT.menuZ);
+    detailGroup.position.set(0.1, boardY, CAPABILITY_PANEL_LAYOUT.detailZ);
+    menuGroup.rotation.y = Math.PI / 2;
+    detailGroup.rotation.y = Math.PI / 2;
+    group.add(menuGroup, detailGroup);
+
+    const menuMesh = createBoardMesh({
+      texture: null,
+      width: menuSize.width,
+      height: menuSize.height,
+    });
+    const detailMesh = createBoardMesh({
+      texture: null,
+      width: detailSize.width,
+      height: detailSize.height,
+    });
+    const menuHitGroup = new THREE.Group();
+    const detailHitGroup = new THREE.Group();
+    menuGroup.add(menuMesh, menuHitGroup);
+    detailGroup.add(detailMesh, detailHitGroup);
+
+    this.capabilityZone = { menuMesh, detailMesh, menuHitGroup, detailHitGroup };
+    this.capabilityState = { id: null, page: 0 };
+    const interaction = this.world.interactions?.capability;
+    this.capabilityState.id = interaction?.defaultId ?? interaction?.order?.[0] ?? null;
+    this.applyCapabilityState(true);
+
+    this.zones.capability = {
+      group,
+      u,
+      pose: this.zoneDockPose(u, {
+        sideDistance: 6.4,
+        tangentOffset: 1.6,
+        height: 2.65,
+        targetSide: 0.75,
+        targetHeight: 2.15,
+      }),
+    };
+  }
+
+  // 技能机务段：单块烘焙展示牌
+  buildSkillsZone() {
+    const u = this.zoneU('skills', 0.84);
+    const board = BOARD_SIZES.skills;
+    const boardY = ZONE_BOARD_CENTER_Y.skills;
+    const { group } = this.createExhibitBase(u, 'skills', {
+      platformLength: 4.2,
+      boardWidth: board.width,
+      boardHeight: board.height,
+      boardY,
+    });
+    this.addBakedPlane(group, BOARD_KEY.skills, [0.1, boardY, 0], Math.PI / 2);
+    this.zones.skills = {
+      group,
+      u,
+      pose: this.zoneDockPose(u, {
+        sideDistance: 5.8,
+        tangentOffset: 1.5,
+        height: 2.65,
+        targetSide: 0.75,
+        targetHeight: 2.2,
+      }),
+    };
+  }
+
+  clearHitGroup(group) {
+    while (group.children.length) {
+      const child = group.children.pop();
+      child.geometry?.dispose?.();
+      child.material?.dispose?.();
+    }
+  }
+
+  addHitMesh(parent, { x, y, width, height, userData }) {
+    const material = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    material.colorWrite = false;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
+    mesh.position.set(x, y, 0.01);
+    mesh.frustumCulled = false;
+    Object.assign(mesh.userData, userData);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  // 依据当前能力与页码切换菜单/详情贴图，并重建可点击区域：
+  // 菜单行 → capability-select；证据条 → 跳转来源站点；页码按钮 → capability-page
+  applyCapabilityState(initial = false) {
+    const zone = this.capabilityZone;
+    if (!zone) return;
+    const interaction = this.world.interactions?.capability;
+    const id = this.capabilityState?.id;
+    const item = id ? interaction?.items?.[id] : null;
+
+    let menuKey = interaction?.empty?.menuKey ?? BOARD_KEY.capabilityMenuEmpty;
+    let detailKey = interaction?.empty?.detailKey ?? BOARD_KEY.capabilityDetailEmpty;
+    let menuRows = [];
+    let pageMeta = null;
+
+    if (item) {
+      const pages = item.pages ?? [];
+      if (this.capabilityState.page >= pages.length) this.capabilityState.page = 0;
+      pageMeta = pages[this.capabilityState.page] ?? null;
+      menuKey = item.menuKey;
+      detailKey = pageMeta?.key ?? detailKey;
+      menuRows = interaction.menuRows ?? [];
+    }
+
+    const menuTexture = this.bakedTextures.get(menuKey) ?? null;
+    const detailTexture = this.bakedTextures.get(detailKey) ?? null;
+    if (zone.menuMesh.material.map !== menuTexture) {
+      zone.menuMesh.material.map = menuTexture;
+      zone.menuMesh.material.needsUpdate = true;
+    }
+    if (zone.detailMesh.material.map !== detailTexture) {
+      zone.detailMesh.material.map = detailTexture;
+      zone.detailMesh.material.needsUpdate = true;
+    }
+
+    this.clearHitGroup(zone.menuHitGroup);
+    this.clearHitGroup(zone.detailHitGroup);
+
+    menuRows.forEach((row) => {
+      this.addHitMesh(zone.menuHitGroup, {
+        x: row.x,
+        y: row.y,
+        width: row.width,
+        height: row.height,
+        userData: {
+          action: ACTION.capabilitySelect,
+          capabilityId: row.capabilityId,
+        },
+      });
+    });
+
+    if (pageMeta) {
+      (pageMeta.evidence ?? []).forEach((rect) => {
+        this.addHitMesh(zone.detailHitGroup, {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          userData: { spotId: rect.entryId },
+        });
+      });
+      if (pageMeta.prev) {
+        this.addHitMesh(zone.detailHitGroup, {
+          ...pageMeta.prev,
+          userData: { action: ACTION.capabilityPage, delta: -1 },
+        });
+      }
+      if (pageMeta.next) {
+        this.addHitMesh(zone.detailHitGroup, {
+          ...pageMeta.next,
+          userData: { action: ACTION.capabilityPage, delta: 1 },
+        });
+      }
+    }
+
+    if (!initial) this.render();
+  }
+
+  // 切换能力维度：回到第一页
+  selectCapability(id) {
+    const item = this.world.interactions?.capability?.items?.[id];
+    if (!item || this.capabilityState.id === id) return;
+    this.capabilityState.id = id;
+    this.capabilityState.page = 0;
+    this.applyCapabilityState();
+  }
+
+  // 能力证据翻页（越界直接忽略）
+  changeCapabilityPage(delta) {
+    const item = this.world.interactions?.capability?.items?.[this.capabilityState?.id];
+    if (!item) return;
+    const next = this.capabilityState.page + delta;
+    if (next < 0 || next >= (item.pages?.length ?? 0)) return;
+    this.capabilityState.page = next;
+    this.applyCapabilityState();
   }
 
   // ---------- 地形 ----------
@@ -952,60 +1372,103 @@ export class TimelineScene {
 
   /**
    * 植被：四层叠出来
-   * 1. 乔木：针叶（双锥冠）与阔叶（多面体冠）两型，按噪声成片生长；
-   * 2. 灌木：低矮多面体，铺在树间与坡脚；
+   * 1. 乔木：针叶（四层垂枝裙摆）与阔叶（多团块树冠 + 分叉枝干）两型；
+   * 2. 灌木：低矮多团块灌丛，铺在树间与坡脚；
    * 3. 树桩与倒木：给近景一点破形的横向线条，避免全是立着的绿棒棒；
    * 4. 石块：坡面散石 + 沟底卵石。
-   * 全部按「形状 × 颜色」分桶实例化，几十株植被也只占十几个 draw call。
+   * 全部按「形状 × 颜色」分桶实例化，并叠加风摆顶点动画。
    */
   buildFoliage() {
     const trunkMaterial = makeToon(palette.woodDark);
     const rockMaterial = makeToon(palette.stoneDark);
-    // 树干的摆动幅度很小（顶部约 3cm），只给活着的树用，树桩与倒木保持静止
-    const treeTrunkMaterial = makeSwayingToon(palette.woodDark, {
-      base: -0.95,
-      span: 1.9,
-      amplitude: 0.1,
+    // 树干摆动很小，只保留一点顶部偏移；树桩与倒木使用静态材质
+    const coniferTrunkMaterial = makeSwayingToon(palette.woodDark, {
+      base: 0,
+      span: 2.1,
+      amplitude: 0.05,
+      speed: 0.8,
+    });
+    const broadleafTrunkMaterial = makeSwayingToon(palette.woodDark, {
+      base: 0,
+      span: 2.4,
+      amplitude: 0.07,
       speed: 0.8,
     });
 
-    // 每种树冠/灌木的几何高度不同，风摆参数要跟着几何体走
-    const leafColors = [palette.leaf, palette.leafDark, palette.leafLight];
-    const coniferMaterials = leafColors.map((color) =>
-      makeSwayingToon(color, { base: -1.25, span: 2.5, amplitude: 0.78, speed: 0.85 }),
+    // 白色底色 + instanceColor：同一种几何只占一个 draw call，同时每株颜色略有差异
+    const leafBaseColors = [palette.leaf, palette.leafDark, palette.leafLight].map(
+      (color) => new THREE.Color(color),
     );
-    const coniferTopMaterials = leafColors.map((color) =>
-      makeSwayingToon(color, { base: -0.85, span: 1.7, amplitude: 0.88, speed: 0.9 }),
-    );
-    const broadleafMaterials = leafColors.map((color) =>
-      makeSwayingToon(color, { base: -1.15, span: 2.3, amplitude: 0.68, speed: 0.8 }),
-    );
-    const bushMaterials = leafColors.map((color) =>
-      makeSwayingToon(color, { base: -0.5, span: 1.0, amplitude: 0.4, speed: 1.15 }),
-    );
+    const defaultTint = new THREE.Color(1, 1, 1);
+    const coniferLeafMaterial = makeSwayingToon('#ffffff', {
+      base: 0.85,
+      span: 3.0,
+      amplitude: 0.4,
+      speed: 0.85,
+    });
+    const broadleafLeafMaterial = makeSwayingToon('#ffffff', {
+      base: 1.25,
+      span: 2.25,
+      amplitude: 0.42,
+      speed: 0.8,
+    });
+    const bushLeafMaterial = makeSwayingToon('#ffffff', {
+      base: 0,
+      span: 1.05,
+      amplitude: 0.2,
+      speed: 1.15,
+    });
 
-    const trunkGeometry = toFaceted(new THREE.CylinderGeometry(0.13, 0.22, 1.9, 5));
-    const coniferGeometry = toFaceted(new THREE.ConeGeometry(1.25, 2.5, 6));
-    const coniferTopGeometry = toFaceted(new THREE.ConeGeometry(0.8, 1.7, 6));
-    const broadleafGeometry = toFaceted(new THREE.IcosahedronGeometry(1.15, 0));
-    const bushGeometry = toFaceted(new THREE.DodecahedronGeometry(0.5, 0));
+    const coniferTrunkGeometry = createConiferTrunkGeometry();
+    const broadleafTrunkGeometry = createBroadleafTrunkGeometry();
+    const coniferGeometries = [createConiferCrownGeometry(0), createConiferCrownGeometry(1)];
+    const broadleafGeometries = [createBroadleafCrownGeometry(0), createBroadleafCrownGeometry(1)];
+    const bushGeometries = [createShrubGeometry(0), createShrubGeometry(1)];
     const rockGeometry = toFaceted(new THREE.DodecahedronGeometry(0.55, 0));
     const logGeometry = toFaceted(new THREE.CylinderGeometry(0.16, 0.19, 2.2, 6));
     const stumpGeometry = toFaceted(new THREE.CylinderGeometry(0.2, 0.24, 0.55, 6));
 
-    // 分桶收集实例矩阵：同一形状 + 同一材质合并成一个 InstancedMesh
+    // 分桶收集实例矩阵与可选颜色：同一几何 + 同一材质合并成一个 InstancedMesh
     const groups = new Map();
-    const add = (key, geometry, material, matrix) => {
-      if (!groups.has(key)) groups.set(key, { geometry, material, matrices: [] });
-      groups.get(key).matrices.push(matrix);
+    const add = (key, geometry, material, matrix, color = null) => {
+      if (!groups.has(key)) {
+        groups.set(key, { geometry, material, matrices: [], colors: [] });
+      }
+      const group = groups.get(key);
+      group.matrices.push(matrix);
+      group.colors.push(color);
+    };
+
+    // 同一批植被在明度上做轻微随机偏移，并少量混入偏暖秋色
+    const warmTint = new THREE.Color('#B48A3E');
+    const tintLeafColor = (warmChance = 0) => {
+      const color = leafBaseColors[Math.floor(this.random() * leafBaseColors.length)].clone();
+      color.multiplyScalar(0.82 + this.random() * 0.3);
+      if (this.random() < warmChance) {
+        color.lerp(warmTint, 0.18 + this.random() * 0.12);
+      }
+      return color;
     };
 
     const dummy = new THREE.Object3D();
 
-    const upright = (x, y, z, scale, rotY = 0) => {
+    const upright = (x, y, z, scale, rotY = 0, stretch = [1, 1, 1]) => {
       dummy.rotation.set(0, rotY, 0);
       dummy.position.set(x, y, z);
-      dummy.scale.setScalar(scale);
+      dummy.scale.set(scale * stretch[0], scale * stretch[1], scale * stretch[2]);
+      dummy.updateMatrix();
+      return dummy.matrix.clone();
+    };
+
+    // 灌木以根部为原点，只给很小的倾斜，避免整丛悬空或歪倒
+    const shrub = (x, y, z, scale, stretch) => {
+      dummy.rotation.set(
+        (this.random() - 0.5) * 0.2,
+        this.random() * Math.PI * 2,
+        (this.random() - 0.5) * 0.2,
+      );
+      dummy.position.set(x, y, z);
+      dummy.scale.set(scale * stretch[0], scale * stretch[1], scale * stretch[2]);
       dummy.updateMatrix();
       return dummy.matrix.clone();
     };
@@ -1031,59 +1494,85 @@ export class TimelineScene {
       return dummy.matrix.clone();
     };
 
-    // —— 乔木
-    for (let i = 0; i < 34; i += 1) {
+    // —— 乔木：两种树冠轮廓 × 两套高矮比例，少量小树苗穿插在成树之间
+    for (let i = 0; i < 44; i += 1) {
       const spot = this.pickSpot({ minR: 9, maxR: 44, minTrack: 7, minHeight: -2.0, grove: 0.46 });
       if (!spot) continue;
 
       const { x, z, height } = spot;
-      const scale = 0.75 + this.random() * 0.75;
+      const isSapling = this.random() < 0.22;
+      const scale = isSapling
+        ? 0.42 + this.random() * 0.24
+        : 0.72 + this.random() * 0.7;
       const rotY = this.random() * Math.PI * 2;
-      const colorIndex = i % 3;
-
-      add(
-        'trunk',
-        trunkGeometry,
-        treeTrunkMaterial,
-        upright(x, height + 0.95 * scale, z, scale, rotY),
-      );
+      const variant = this.random() < 0.5 ? 0 : 1;
+      const color = tintLeafColor(0.08);
 
       if (this.random() < 0.62) {
+        const stretch = isSapling
+          ? [0.95, 0.95, 0.95]
+          : [
+              0.84 + this.random() * 0.26,
+              0.95 + this.random() * 0.28,
+              0.84 + this.random() * 0.26,
+            ];
         add(
-          `conifer-${colorIndex}`,
-          coniferGeometry,
-          coniferMaterials[colorIndex],
-          upright(x, height + 2.35 * scale, z, scale, rotY),
+          'trunk-conifer',
+          coniferTrunkGeometry,
+          coniferTrunkMaterial,
+          upright(x, height, z, scale, rotY, stretch),
         );
         add(
-          `coniferTop-${colorIndex}`,
-          coniferTopGeometry,
-          coniferTopMaterials[colorIndex],
-          upright(x, height + 3.4 * scale, z, scale * 0.9, rotY + 0.5),
+          `conifer-${variant}`,
+          coniferGeometries[variant],
+          coniferLeafMaterial,
+          upright(x, height, z, scale, rotY, stretch),
+          color,
         );
       } else {
+        const stretch = isSapling
+          ? [0.96, 0.96, 0.96]
+          : [
+              0.9 + this.random() * 0.25,
+              0.88 + this.random() * 0.26,
+              0.9 + this.random() * 0.25,
+            ];
         add(
-          `broadleaf-${colorIndex}`,
-          broadleafGeometry,
-          broadleafMaterials[colorIndex],
-          upright(x, height + 1.95 * scale, z, scale * 1.05, rotY),
+          'trunk-broadleaf',
+          broadleafTrunkGeometry,
+          broadleafTrunkMaterial,
+          upright(x, height, z, scale, rotY, stretch),
+        );
+        add(
+          `broadleaf-${variant}`,
+          broadleafGeometries[variant],
+          broadleafLeafMaterial,
+          upright(x, height, z, scale, rotY, stretch),
+          color,
         );
       }
     }
 
-    // —— 灌木：贴着坡脚与树间，矮而密
-    for (let i = 0; i < 46; i += 1) {
+    // —— 灌木：两种灌丛轮廓，贴着坡脚与树间，矮而密
+    for (let i = 0; i < 56; i += 1) {
       const spot = this.pickSpot({ minR: 7, maxR: 40, minTrack: 4.5, minHeight: -2.6, grove: 0.3 });
       if (!spot) continue;
 
       const { x, z, height } = spot;
-      const scale = 0.8 + this.random() * 0.85;
-      const colorIndex = i % 2;
+      const scale = 0.72 + this.random() * 0.9;
+      const variant = this.random() < 0.5 ? 0 : 1;
+      const color = tintLeafColor(0.14);
+      const stretch = [
+        1.05 + this.random() * 0.45,
+        0.82 + this.random() * 0.35,
+        0.9 + this.random() * 0.35,
+      ];
       add(
-        `bush-${colorIndex}`,
-        bushGeometry,
-        bushMaterials[colorIndex === 0 ? 1 : 2],
-        irregular(x, height + 0.38 * scale, z, scale * 1.25, scale * 0.95, scale),
+        `bush-${variant}`,
+        bushGeometries[variant],
+        bushLeafMaterial,
+        shrub(x, height - 0.02, z, scale, stretch),
+        color,
       );
     }
 
@@ -1136,9 +1625,13 @@ export class TimelineScene {
       );
     }
 
-    groups.forEach(({ geometry, material, matrices }) => {
+    groups.forEach(({ geometry, material, matrices, colors }) => {
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
       matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+      if (colors.some((color) => color)) {
+        colors.forEach((color, index) => mesh.setColorAt(index, color ?? defaultTint));
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1221,23 +1714,35 @@ export class TimelineScene {
    * 飘叶：被阵风卷起的落叶
    *
    * 与草木摆动（顶点着色器）相互独立，纯 CPU 驱动：
-   * 每片叶子有 休眠 → 空中 → 落地 三态；休眠时隐在草地里等阵风，
-   * 阵风（sampleWindGust，与草木同公式）到位才被卷起，沿风向飞出并翻滚，
-   * 落地停留片刻后缩小消失、重新休眠。
-   * 200 片按三种叶色分 3 个 InstancedMesh，每帧只更新实例矩阵。
+   * - 活动区域跟随镜头：总览覆盖整条轨道周边并放大叶片，到站收拢到当前注视点附近；
+   * - 粒子 x/z 在区域边界做环形回绕，粒子总数不随地图范围膨胀；
+   * - 休眠叶不再重复写实例矩阵，落叶仍按 休眠 → 空中 → 落地 三态由阵风触发。
    */
   buildLeaves() {
-    const LEAF_COUNT = 200;
+    const LEAF_COUNT = 240;
     // 叶色偏暖（赭黄 / 铜橙 / 强调红），在绿色草地与土坡上才跳得出来
     const LEAF_COLORS = [palette.leafLight, palette.copper, palette.accent];
     const geometry = createLeafGeometry();
 
-    // 飘叶活动范围：覆盖总览视角能看到的大片草地（比初始机位视野大一圈），
-    // 风向朝 +x +z，起点偏上风侧，吹出去后仍落在画面内
-    const area = { minX: -22, maxX: 14, minZ: -26, maxZ: 6 };
-    const randomX = () => area.minX + this.random() * (area.maxX - area.minX);
-    const randomZ = () => area.minZ + this.random() * (area.maxZ - area.minZ);
-    this.randomLeafXZ = () => [randomX(), randomZ()];
+    // 总览落叶范围由轨道包围盒推导，覆盖整条线路与两侧近景
+    const bounds = new THREE.Box3();
+    for (let i = 0; i <= 24; i += 1) bounds.expandByPoint(this.curve.getPointAt(i / 24));
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3());
+    this.leafOverview = {
+      centerX: center.x,
+      centerZ: center.z,
+      halfX: Math.max(28, size.x * 0.62),
+      halfZ: Math.max(30, size.z * 0.66),
+    };
+    this.leafDomain = { ...this.getLeafDomainTarget() };
+    this.randomLeafXZ = () => {
+      const domain = this.leafDomain;
+      return [
+        domain.centerX + (this.random() * 2 - 1) * domain.halfX,
+        domain.centerZ + (this.random() * 2 - 1) * domain.halfZ,
+      ];
+    };
 
     this.leaves = [];
     this.leafMeshes = [];
@@ -1258,6 +1763,7 @@ export class TimelineScene {
       this.leafMeshes.push(mesh);
 
       for (let i = 0; i < count; i += 1) {
+        const [homeX, homeZ] = this.randomLeafXZ();
         this.leaves.push({
           mesh,
           index: i,
@@ -1277,30 +1783,55 @@ export class TimelineScene {
           phase: 0,
           scale: 1,
           timer: 0,
-          homeX: randomX(),
-          homeZ: randomZ(),
+          homeX,
+          homeZ,
+          visible: false,
         });
       }
     });
 
-    // 预热：先让前 70 片叶子在空中，首帧就有内容而不是等第一阵风
-    for (let i = 0; i < 70; i += 1) {
+    // 预热：先让部分叶子在空中，首帧就有内容而不是等第一阵风
+    const preheatCount = Math.round(LEAF_COUNT * 0.42);
+    for (let i = 0; i < preheatCount; i += 1) {
       const leaf = this.leaves[i];
       this.spawnLeaf(leaf);
-      leaf.y = this.terrainHeight(leaf.x, leaf.z) + 0.4 + this.random() * 2.4;
+      leaf.y =
+        this.terrainHeight(leaf.x, leaf.z) +
+        0.4 +
+        this.random() * 2.4 * this.leafDomain.scale;
     }
     // 立刻写一遍实例矩阵，首帧就能看到预热的叶子
     this.updateLeaves(0);
   }
 
-  // 让一片休眠叶从随机落点起飞
+  // 目标落叶区域：总览大范围 + 放大；到站/功能区跟随当前注视点的小范围
+  getLeafDomainTarget() {
+    if (this.cameraMode === 'overview' && this.leafOverview) {
+      return {
+        ...this.leafOverview,
+        scale: 1.9,
+      };
+    }
+    const target = this.lookTarget ?? CAMERA_TARGET;
+    const cameraPos = this.camera?.position;
+    const bias = cameraPos ? 0.3 : 0;
+    return {
+      centerX: cameraPos ? target.x + (cameraPos.x - target.x) * bias : target.x,
+      centerZ: cameraPos ? target.z + (cameraPos.z - target.z) * bias : target.z,
+      halfX: 17,
+      halfZ: 17,
+      scale: 1,
+    };
+  }
+
+  // 让一片休眠叶从它的「老家」起飞，老家位置与阵风带一致，起风时会成片出现
   spawnLeaf(leaf) {
     const dir = windUniforms.direction.value;
-    const [x, z] = this.randomLeafXZ();
-    leaf.x = x;
-    leaf.z = z;
-    leaf.y = this.terrainHeight(x, z) + 0.08;
-    const speed = 1.6 + this.random() * 1.8;
+    leaf.x = leaf.homeX;
+    leaf.z = leaf.homeZ;
+    leaf.y = this.terrainHeight(leaf.x, leaf.z) + 0.08;
+    const speedFactor = 1 + ((this.leafDomain?.scale ?? 1) - 1) * 0.35;
+    const speed = (1.6 + this.random() * 1.8) * speedFactor;
     leaf.vx = dir.x * speed;
     leaf.vz = dir.y * speed;
     leaf.vy = 0.9 + this.random() * 1.2;
@@ -1318,22 +1849,54 @@ export class TimelineScene {
 
   // 每帧推进飘叶状态机；reduced-motion 下不调用，画面保持静止
   updateLeaves(delta) {
+    if (!this.leaves?.length) return;
     const dir = windUniforms.direction.value;
     const strength = windUniforms.strength.value;
     const dummy = this.leafDummy;
+    const domain = this.leafDomain;
+    if (!domain) return;
+
+    // 区域随镜头平滑过渡：总览大范围，到站收拢到站点周围
+    const targetDomain = this.getLeafDomainTarget();
+    const blend = delta > 0 ? 1 - Math.exp(-delta * 2.6) : 1;
+    domain.centerX += (targetDomain.centerX - domain.centerX) * blend;
+    domain.centerZ += (targetDomain.centerZ - domain.centerZ) * blend;
+    domain.halfX += (targetDomain.halfX - domain.halfX) * blend;
+    domain.halfZ += (targetDomain.halfZ - domain.halfZ) * blend;
+    domain.scale += (targetDomain.scale - domain.scale) * blend;
+
+    // 环形回绕：飘出区域一侧自动从另一侧回到当前镜头区域
+    const wrap = (value, center, half) => {
+      const span = half * 2;
+      let wrapped = (value - (center - half)) % span;
+      if (wrapped < 0) wrapped += span;
+      return center - half + wrapped;
+    };
+
+    const isOverview = this.cameraMode === 'overview';
+    const spawnRate = isOverview ? 4.5 : 2.8;
+    const speedFactor = 1 + (domain.scale - 1) * 0.35;
+    let anyWritten = false;
 
     for (let i = 0; i < this.leaves.length; i += 1) {
       const leaf = this.leaves[i];
 
+      // 休眠老家也跟随区域回绕，保证阵风触发位置始终在当前镜头附近
+      leaf.homeX = wrap(leaf.homeX, domain.centerX, domain.halfX);
+      leaf.homeZ = wrap(leaf.homeZ, domain.centerZ, domain.halfZ);
+
       if (leaf.state === 0) {
         // 休眠：阵风经过它的「老家」才起飞，起风成片而不是零散乱飞
-        if (sampleWindGust(leaf.homeX, leaf.homeZ) > 0.9 && this.random() < delta * 2.4) {
+        if (
+          sampleWindGust(leaf.homeX, leaf.homeZ) > 0.88 &&
+          this.random() < delta * spawnRate
+        ) {
           this.spawnLeaf(leaf);
         }
       } else if (leaf.state === 1) {
         // 空中：向风向目标速度靠拢 + 阵风升力 + 侧向飘摆 + 翻滚
         const gust = sampleWindGust(leaf.x, leaf.z);
-        const target = (1.9 + gust * 1.6) * strength;
+        const target = (1.9 + gust * 1.6) * strength * speedFactor;
         const k = 1 - Math.exp(-delta * 1.8);
         leaf.vx += (dir.x * target - leaf.vx) * k;
         leaf.vz += (dir.y * target - leaf.vz) * k;
@@ -1351,6 +1914,11 @@ export class TimelineScene {
         leaf.ry += leaf.spinY * delta;
         leaf.rz += leaf.spinZ * delta;
 
+        const wrappedX = wrap(leaf.x, domain.centerX, domain.halfX);
+        const wrappedZ = wrap(leaf.z, domain.centerZ, domain.halfZ);
+        leaf.x = wrappedX;
+        leaf.z = wrappedZ;
+
         const ground = this.terrainHeight(leaf.x, leaf.z) + 0.03;
         if (leaf.y <= ground) {
           leaf.y = ground;
@@ -1365,6 +1933,13 @@ export class TimelineScene {
         }
       } else {
         // 落地：先停留，再缩小消失，重新选一个老家等下一阵风
+        const wrappedX = wrap(leaf.x, domain.centerX, domain.halfX);
+        const wrappedZ = wrap(leaf.z, domain.centerZ, domain.halfZ);
+        if (wrappedX !== leaf.x || wrappedZ !== leaf.z) {
+          leaf.x = wrappedX;
+          leaf.z = wrappedZ;
+          leaf.y = this.terrainHeight(leaf.x, leaf.z) + 0.03;
+        }
         leaf.timer -= delta;
         if (leaf.timer <= 0) {
           leaf.scale -= delta * 2.2;
@@ -1376,16 +1951,23 @@ export class TimelineScene {
         }
       }
 
+      // 休眠叶保持隐藏且不重复写矩阵，只保留一次缩零写入
+      const visible = leaf.scale > 0.001;
+      if (!visible && !leaf.visible) continue;
       dummy.position.set(leaf.x, leaf.y, leaf.z);
       dummy.rotation.set(leaf.rx, leaf.ry, leaf.rz);
-      dummy.scale.setScalar(leaf.scale);
+      dummy.scale.setScalar(leaf.scale * domain.scale);
       dummy.updateMatrix();
       leaf.mesh.setMatrixAt(leaf.index, dummy.matrix);
+      leaf.visible = visible;
+      anyWritten = true;
     }
 
-    this.leafMeshes.forEach((mesh) => {
-      mesh.instanceMatrix.needsUpdate = true;
-    });
+    if (anyWritten) {
+      this.leafMeshes.forEach((mesh) => {
+        mesh.instanceMatrix.needsUpdate = true;
+      });
+    }
   }
 
   // ---------- 渲染 ----------
@@ -1442,23 +2024,11 @@ export class TimelineScene {
     syncSunDirection(this.camera, SUN_DIR);
 
     this.render();
-    this.updateFps(delta);
   }
 
   render() {
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
-  }
-
-  updateFps(delta) {
-    this.fpsTimer += delta;
-    this.fpsFrames += 1;
-    if (this.fpsTimer >= 0.5) {
-      this.fps = Math.round(this.fpsFrames / this.fpsTimer);
-      this.fpsTimer = 0;
-      this.fpsFrames = 0;
-      this.onStats?.({ fps: this.fps });
-    }
   }
 
   resize() {
@@ -1476,35 +2046,22 @@ export class TimelineScene {
     this.render();
   }
 
-  // ---------- 面板控制 ----------
-
-  setRim(enabled) {
-    setRimEnabled(enabled);
-  }
-
-  setFog(enabled) {
-    this.scene.fog = enabled ? this.fog : null;
-  }
-
-  setSteps(steps) {
-    setGradientSteps(steps);
-  }
-
   /**
    * 机位：overview 总览 / dock 到站
    * 两种状态之间用补间过渡；站与站之间走「沿轨飞行」，不是直线插值。
    */
   setCameraMode(mode, options = {}) {
-    if (!this.stations?.length) return;
     const { animate = true } = options;
 
     if (mode === 'overview') {
+      if (!this.overviewPose) return;
       this.cameraMode = 'overview';
       if (!animate || this.reduced) this.applyPose(this.overviewPose);
       else this.animatePose(this.overviewPose, 1000);
       return;
     }
 
+    if (!this.stations?.length || this.currentU == null) return;
     this.cameraMode = 'dock';
     if (!animate || this.reduced) this.applyPose(this.dockPose(this.currentU));
     else this.animatePose(this.dockPose(this.currentU), 1100);
@@ -1546,6 +2103,36 @@ export class TimelineScene {
     this.animatePose(this.dockPose(this.currentU), 1100);
   }
 
+  // 聚焦功能区（入口广场 / 终点站）
+  focusZone(id, options = {}) {
+    const zone = this.zones?.[id];
+    if (!zone) return false;
+    const { animate = true, dock = true } = options;
+    if (!dock) return true;
+
+    this.cameraMode = 'zone';
+    this.currentZoneId = id;
+    if (!animate || this.reduced) {
+      this.applyPose(zone.pose);
+      return true;
+    }
+    this.animatePose(zone.pose, 1100);
+    return true;
+  }
+
+  // 镜头是否仍在补间中（一键漫游据此等待到站后再停留）
+  isCameraMoving() {
+    return Boolean(this.motion);
+  }
+
+  // 通用聚焦：时间站点与功能区统一入口
+  focusSpot(id, options = {}) {
+    if (this.stations.some((station) => station.entry.id === id)) {
+      return this.focusStation(id, options);
+    }
+    return this.focusZone(id, options);
+  }
+
   // 上一站 / 下一站
   stepStation(direction) {
     if (!this.stations?.length) return;
@@ -1555,6 +2142,67 @@ export class TimelineScene {
       this.stations.length - 1,
     );
     this.focusStation(this.stations[next].entry.id);
+  }
+
+  // ---------- 点击拾取 ----------
+
+  // 射线拾取：只检测可交互对象；功能区内的动作优先于父级站点聚焦
+  setupPicking() {
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+    const dom = this.renderer.domElement;
+
+    this.handleCanvasClick = (event) => {
+      const hit = this.pickAt(event);
+      if (!hit) return;
+      if (hit.action === ACTION.capabilitySelect) {
+        this.selectCapability(hit.capabilityId);
+        return;
+      }
+      if (hit.action === ACTION.capabilityPage) {
+        this.changeCapabilityPage(hit.delta);
+        return;
+      }
+      this.onPick?.(hit);
+    };
+    this.handleCanvasPointerMove = (event) => {
+      const hit = this.pickAt(event);
+      dom.style.cursor = hit ? 'pointer' : '';
+    };
+    dom.addEventListener('click', this.handleCanvasClick);
+    dom.addEventListener('pointermove', this.handleCanvasPointerMove);
+  }
+
+  pickAt(event) {
+    if (!this.pickables?.length) return null;
+    const dom = this.renderer.domElement;
+    const rect = dom.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+
+    this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const hits = this.raycaster.intersectObjects(this.pickables, true);
+    for (const hit of hits) {
+      let object = hit.object;
+      while (object) {
+        if (object.userData?.action) {
+          return {
+            action: object.userData.action,
+            spotId: object.userData.spotId ?? null,
+            url: object.userData.url ?? null,
+            capabilityId: object.userData.capabilityId ?? null,
+            delta: object.userData.delta ?? null,
+          };
+        }
+        if (object.userData?.spotId) {
+          return { action: null, spotId: object.userData.spotId };
+        }
+        object = object.parent;
+      }
+    }
+    return null;
   }
 
   // ---------- 运镜 ----------
@@ -1619,6 +2267,13 @@ export class TimelineScene {
     this.stop();
     this.resizeObserver?.disconnect();
 
+    const dom = this.renderer.domElement;
+    if (this.handleCanvasClick) dom.removeEventListener('click', this.handleCanvasClick);
+    if (this.handleCanvasPointerMove) {
+      dom.removeEventListener('pointermove', this.handleCanvasPointerMove);
+    }
+    dom.style.cursor = '';
+
     this.scene.traverse((object) => {
       if (object.geometry) object.geometry.dispose();
       if (!object.material) return;
@@ -1626,12 +2281,16 @@ export class TimelineScene {
       materials.forEach((material) => material.dispose());
     });
 
+    this.bakedTextures?.forEach((texture) => texture.dispose());
+    this.bakedTextures?.clear();
+    this.zoneTextures.forEach((texture) => texture.dispose());
+    this.zoneTextures = [];
+    this.pickables = [];
+
     this.sky?.dispose();
     this.sky?.envMap?.dispose();
-    this.board?.dispose?.();
-    this.labelAtlas?.dispose?.();
     this.composer?.dispose?.();
     this.renderer.dispose();
-    this.renderer.domElement.remove();
+    dom.remove();
   }
 }

@@ -30,10 +30,8 @@
 <style scoped lang="scss">
   .print-page {
     min-height: 100vh;
-    padding: var(--rp-7, 48px) 0;
+    padding: 48px 0;
     background: #8b8f9a;
-    // 窄屏下让预览区自己横向滚动，不要撑破整页
-    overflow-x: auto;
   }
 
   .print-page__bar {
@@ -90,13 +88,6 @@
 
     .print-page :deep(.paper) {
       box-shadow: none;
-    }
-  }
-
-  // 窄屏预览时缩小纸面，避免只能看到 A4 的左半边；只作用于屏幕，不影响打印
-  @media screen and (max-width: 860px) {
-    .print-page :deep(.paper) {
-      zoom: 0.62;
     }
   }
 </style>

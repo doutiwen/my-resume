@@ -22,10 +22,6 @@ export function tickWind(elapsed) {
   windUniforms.time.value = elapsed;
 }
 
-export function setWindStrength(strength) {
-  windUniforms.strength.value = strength;
-}
-
 /**
  * JS 版阵风采样（与着色器里的 windGustAt 同公式）
  * 飘叶等 CPU 驱动的效果用它判断「阵风到没到」，保证和草木摆动同节奏

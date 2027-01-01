@@ -10,6 +10,7 @@ export default defineConfig({
       'src/pages/scaffold/**/__tests__/**/*.spec.js',
       'src/pages/tankGame/common/**/__tests__/**/*.spec.js',
       'src/pages/3D/common/**/__tests__/**/*.spec.js',
+      'src/pages/txtResume/common/**/__tests__/**/*.spec.js',
     ],
   },
 });

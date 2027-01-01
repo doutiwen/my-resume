@@ -1,5 +1,5 @@
 /**
- * 0A 风格样张色板（黄昏侧光）
+ * 场景色板（黄昏侧光）
  *
  * 约定：场景代码只引用语义名，不写死色值；调风格只改这一份。
  * 色阶数量由 materials.js 的 gradientMap 控制，这里只管色相与明度关系。
@@ -39,17 +39,3 @@ export const palette = {
   panel: '#171310',
   accent: '#C8553D',
 };
-
-// 预览页展示用的色板顺序
-export const swatchList = [
-  { name: '天顶', color: palette.skyTop },
-  { name: '中天', color: palette.skyMid },
-  { name: '地平线', color: palette.skyHorizon },
-  { name: '主光', color: palette.sunLight },
-  { name: '天光', color: palette.skyLight },
-  { name: '石材', color: palette.stone },
-  { name: '木', color: palette.wood },
-  { name: '铜', color: palette.copper },
-  { name: '草', color: palette.grass },
-  { name: '强调', color: palette.accent },
-];
